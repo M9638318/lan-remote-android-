@@ -73,30 +73,10 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LAN-Touchpad-v${{ steps.apk.outputs.version }}-${{ github.sha }}
+          name: LAN-Touchpad-Android-v${{ steps.apk.outputs.version }}-${{ github.sha }}
           path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
-          retention-days: 30
-
-      - name: Update latest prerelease
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v2-development'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease --title "最新自动构建" --notes "由 ${GITHUB_REF_NAME} 分支自动构建，commit ${GITHUB_SHA}。"
-          cp "${{ steps.apk.outputs.path }}" LAN-Touchpad-debug-latest.apk
-          gh release upload latest LAN-Touchpad-debug-latest.apk --clobber
-
-      - name: Publish versioned release (tag)
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh release create "${{ github.ref_name }}" "${{ steps.apk.outputs.path }}" \
-            --title "LAN Touchpad ${{ github.ref_name }}" \
-            --generate-notes
+          retention-days: 90
 
   build-windows-server:
     name: Build Windows GUI EXE and installer
@@ -105,6 +85,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          $line = Get-Content android\app\build.gradle | Where-Object { $_ -match 'versionName' } | Select-Object -First 1
+          $v = [regex]::Match($line, '[0-9]+\.[0-9]+\.[0-9]+').Value
+          if (-not $v) { throw "versionName not found in android/app/build.gradle" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Windows build version: $v"
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -124,15 +114,62 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
-          & $iscc /DMyAppVersion=2.3.0 windows\installer.iss
+          & $iscc /DMyAppVersion=${{ steps.ver.outputs.version }} windows\installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows application and installer
         uses: actions/upload-artifact@v4
         with:
-          name: LAN-Touchpad-Windows-Installer-v2.3.0-${{ github.sha }}
+          name: LAN-Touchpad-Windows-v${{ steps.ver.outputs.version }}-${{ github.sha }}
           path: |
             windows/dist/LAN-Touchpad.exe
-            windows/dist-installer/LAN-Touchpad-Setup-v2.3.0.exe
+            windows/dist-installer/LAN-Touchpad-Setup-v${{ steps.ver.outputs.version }}.exe
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
+
+  release:
+    name: Publish official release
+    needs: [build, build-windows-server]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read version
+        id: ver
+        run: |
+          set -euo pipefail
+          V=$(grep -oP "versionName\s+['\"]?\K[0-9.]+" android/app/build.gradle | head -n 1)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+          echo "Release tag: v$V"
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Create official release (skip if exists, never overwrite)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists — skip, never overwrite an old version."
+            exit 0
+          fi
+          mkdir -p publish
+          find release-assets -type f -exec cp -t publish/ {} +
+          for f in publish/*-debug.apk; do
+            [ -e "$f" ] || continue
+            mv "$f" "publish/LAN-Touchpad-v${VERSION}-debug.apk"
+          done
+          echo "Publishing files:"
+          ls -lh publish/
+          gh release create "$TAG" publish/* \
+            --title "LAN Touchpad v${VERSION}" \
+            --notes "Official build of LAN Touchpad v${VERSION} (Android APK + Windows GUI & installer). Built from commit ${GITHUB_SHA}."
+          echo "Created official release $TAG"

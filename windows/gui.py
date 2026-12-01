@@ -123,12 +123,17 @@ class LanTouchpadApp:
         rail.pack(side="left", fill="y")
         rail.pack_propagate(False)
         tk.Label(rail, text="LT", bg="#080E18", fg="#55D6BE", font=("Segoe UI Variable Display", 18, "bold")).pack(pady=(22, 28))
+        # Every navigation item is a real button with an explicit action.
+        self.nav_buttons: dict[str, tk.Button] = {}
         for glyph, label in (("⌂", "主页"), ("▣", "设备"), ("⇄", "传输"), ("⚙", "设置")):
-            item = tk.Frame(rail, bg="#101B2A", height=54, width=54, highlightthickness=1, highlightbackground="#26384B")
-            item.pack(padx=9, pady=5)
-            item.pack_propagate(False)
-            tk.Label(item, text=glyph, bg="#101B2A", fg="#D7E5F5", font=("Segoe UI Symbol", 17)).pack(pady=(4, 0))
-            tk.Label(item, text=label, bg="#101B2A", fg="#8FA4BA", font=("Segoe UI", 8)).pack()
+            button = tk.Button(
+                rail, text=f"{glyph}\n{label}", command=lambda page=label: self.open_navigation_page(page),
+                bg="#101B2A", fg="#D7E5F5", activebackground="#173149", activeforeground="#55D6BE",
+                relief="flat", bd=0, font=("Segoe UI", 9), cursor="hand2", justify="center",
+                wraplength=58, height=3, highlightthickness=1, highlightbackground="#26384B",
+            )
+            button.pack(padx=8, pady=5, fill="x")
+            self.nav_buttons[label] = button
 
         content = ttk.Frame(shell, padding=(24, 20, 24, 18))
         content.pack(side="left", fill="both", expand=True)
@@ -185,6 +190,131 @@ class LanTouchpadApp:
         ttk.Button(actions, text="刷新网络地址", command=self.refresh_addresses).pack(side="left", padx=8)
         self.autostart_var = tk.BooleanVar(value=self._autostart_enabled())
         ttk.Checkbutton(actions, text="登录 Windows 时自动启动", variable=self.autostart_var, command=self.toggle_autostart).pack(side="left", padx=8)
+    def open_navigation_page(self, page: str) -> None:
+        """Open a working page for Devices, Transfers or Settings; Home returns to dashboard."""
+        if page == "主页":
+            existing_window = getattr(self, "nav_window", None)
+            if existing_window is not None and existing_window.winfo_exists():
+                existing_window.destroy()
+            self._append_log("[导航] 已返回主页")
+            self.root.lift()
+            return
+
+        existing_window = getattr(self, "nav_window", None)
+        if existing_window is not None and existing_window.winfo_exists():
+            existing_window.destroy()
+        window = tk.Toplevel(self.root)
+        self.nav_window = window
+        window.title(f"LAN Touchpad · {page}")
+        window.geometry("640x500")
+        window.minsize(520, 400)
+        window.configure(bg=BG)
+        window.transient(self.root)
+
+        shell = ttk.Frame(window, padding=22)
+        shell.pack(fill="both", expand=True)
+        ttk.Label(shell, text=page, style="Title.TLabel").pack(anchor="w")
+        descriptions = {
+            "设备": "查看当前远程控制连接和本机可用的局域网地址。当前服务端一次只接受一个 Android 控制端。",
+            "传输": "发送文件到已连接的 Android 设备，或打开电脑接收文件目录。未连接时发送操作会明确提示。",
+            "设置": "管理 Windows 启动、局域网防火墙和诊断日志。需要管理员权限的操作会请求 UAC 确认。",
+        }
+        ttk.Label(shell, text=descriptions.get(page, ""), style="Sub.TLabel", wraplength=560).pack(anchor="w", pady=(8, 18))
+
+        if page == "设备":
+            status = ttk.LabelFrame(shell, text="连接状态", padding=14)
+            status.pack(fill="x", pady=(0, 12))
+            ttk.Label(status, textvariable=self.status_var, style="CardTitle.TLabel").pack(anchor="w")
+            ttk.Label(status, textvariable=self.device_var, style="CardText.TLabel", wraplength=520).pack(anchor="w", pady=(8, 0))
+
+            address_frame = ttk.LabelFrame(shell, text="本机局域网地址", padding=12)
+            address_frame.pack(fill="both", expand=True)
+            addresses = tk.Listbox(address_frame, height=5, font=("Cascadia Mono", 10), bg="#0B1422", fg=TEXT,
+                                   relief="flat", activestyle="none", selectbackground="#24566B")
+            addresses.pack(fill="both", expand=True, pady=(0, 10))
+
+            def refresh_device_addresses() -> None:
+                self._refresh_addresses()
+                addresses.delete(0, tk.END)
+                for ip in self.addresses:
+                    addresses.insert(tk.END, f"ws://{ip}:{PORT}")
+                if not self.addresses:
+                    addresses.insert(tk.END, "未检测到 IPv4 地址")
+
+            def copy_device_address() -> None:
+                selection = addresses.curselection()
+                if not selection or not self.addresses:
+                    messagebox.showinfo("LAN Touchpad", "请先选择一个有效地址。", parent=window)
+                    return
+                self.root.clipboard_clear()
+                self.root.clipboard_append(f"ws://{self.addresses[selection[0]]}:{PORT}")
+                self._append_log("[网络] 已复制所选设备地址")
+
+            row = ttk.Frame(address_frame)
+            row.pack(fill="x")
+            ttk.Button(row, text="刷新地址", command=refresh_device_addresses).pack(side="left")
+            ttk.Button(row, text="复制所选地址", command=copy_device_address).pack(side="left", padx=8)
+            refresh_device_addresses()
+
+        elif page == "传输":
+            status_text = "已连接 Android：可以发送文件" if self.connected else "当前没有 Android 连接；请先从 Android 搜索并连接本机。"
+            ttk.Label(shell, text=status_text, style="CardTitle.TLabel", wraplength=560).pack(anchor="w", pady=(0, 16))
+            actions = ttk.LabelFrame(shell, text="真实可用的传输操作", padding=14)
+            actions.pack(fill="x")
+            ttk.Button(actions, text="选择文件并发送到 Android", style="Accent.TButton",
+                       command=self.send_file, state=("normal" if self.connected else "disabled")).pack(fill="x", pady=5)
+            ttk.Button(actions, text="打开电脑接收目录", command=self.open_received).pack(fill="x", pady=5)
+            ttk.Label(shell, text=f"电脑接收位置：{server.RECEIVED_DIR}", style="CardText.TLabel", wraplength=560).pack(anchor="w", pady=12)
+            if not self.connected:
+                ttk.Label(shell, text="提示：连接后重新打开此页，发送按钮会自动启用。", style="Sub.TLabel").pack(anchor="w")
+
+        elif page == "设置":
+            startup = ttk.LabelFrame(shell, text="Windows 启动", padding=14)
+            startup.pack(fill="x", pady=(0, 12))
+            ttk.Checkbutton(startup, text="登录 Windows 时自动启动 LAN Touchpad",
+                            variable=self.autostart_var, command=self.toggle_autostart).pack(anchor="w")
+
+            network = ttk.LabelFrame(shell, text="局域网连接", padding=14)
+            network.pack(fill="x", pady=(0, 12))
+            ttk.Label(network, text=f"WebSocket TCP：{PORT}    自动发现 UDP：8766", style="CardText.TLabel").pack(anchor="w")
+            ttk.Button(network, text="刷新本机网络地址", command=self.refresh_addresses).pack(anchor="w", pady=(8, 0))
+            ttk.Button(network, text="配置专用网络防火墙（需要管理员确认）",
+                       command=self.configure_firewall).pack(anchor="w", pady=(8, 0))
+
+            diagnostics = ttk.LabelFrame(shell, text="诊断与数据", padding=14)
+            diagnostics.pack(fill="x")
+            ttk.Button(diagnostics, text="打开服务日志目录", command=self.open_log_folder).pack(anchor="w")
+            ttk.Button(diagnostics, text="打开文件接收目录", command=self.open_received).pack(anchor="w", pady=(8, 0))
+            ttk.Label(diagnostics, text=str(self.log_file_path), style="CardText.TLabel", wraplength=540).pack(anchor="w", pady=(8, 0))
+
+    def open_log_folder(self) -> None:
+        folder = self.log_file_path.parent
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+        except Exception as exc:
+            messagebox.showerror("LAN Touchpad", f"无法打开日志目录：\n{exc}")
+
+    def configure_firewall(self) -> None:
+        app_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+        script = app_dir / "configure_firewall.ps1"
+        if not script.is_file():
+            messagebox.showwarning("LAN Touchpad", "找不到 configure_firewall.ps1。请重新安装完整版本。")
+            return
+        if not messagebox.askyesno(
+            "配置局域网防火墙",
+            "将请求 Windows 管理员权限，并仅为专用网络 / LocalSubnet 配置 TCP 8765 与 UDP 8766 入站规则。\n\n不创建公网端口映射。是否继续？",
+        ):
+            return
+        try:
+            args = f'-NoProfile -ExecutionPolicy Bypass -File "{script}"'
+            result = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", args, str(script.parent), 1)
+            if int(result) <= 32:
+                raise OSError(f"ShellExecuteW 返回 {result}")
+            self._append_log("[设置] 已请求管理员权限配置专用网络防火墙")
+        except Exception as exc:
+            messagebox.showerror("LAN Touchpad", f"启动防火墙配置失败：\n{exc}")
+
     def _refresh_addresses(self) -> None:
         self.address_box.delete(0, tk.END)
         self.addresses = server.private_ipv4_addresses()

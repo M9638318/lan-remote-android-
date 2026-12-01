@@ -870,6 +870,33 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         startActivityForResult(intent, REQUEST_DOWNLOAD)
     }
 
+    /**
+     * Keep the pre-session XML controls for discovery/idle mode only.
+     * During a remote session RemoteControlChrome is the single source of navigation.
+     */
+    private fun applyRemoteSessionChrome(active: Boolean) {
+        val legacyMenuIds = intArrayOf(
+            R.id.btnLeftMenu, R.id.leftMenuPanel,
+            R.id.btnRightMenu, R.id.rightMenuPanel,
+            R.id.btnQuick, R.id.quickPanel,
+            R.id.btnFullscreen, R.id.btnFullscreenSnip
+        )
+        legacyMenuIds.forEach { id ->
+            findViewById<View>(id)?.visibility = if (active) View.GONE else View.VISIBLE
+        }
+        if (active) {
+            hideMenus()
+            findViewById<View>(R.id.quickPanel)?.visibility = View.GONE
+            findViewById<View>(R.id.btnFullscreenSnip)?.visibility = View.GONE
+        } else {
+            // These are pop-up panels, not persistent controls: never restore them open.
+            findViewById<View>(R.id.leftMenuPanel)?.visibility = View.GONE
+            findViewById<View>(R.id.rightMenuPanel)?.visibility = View.GONE
+            findViewById<View>(R.id.quickPanel)?.visibility = View.GONE
+            findViewById<View>(R.id.btnFullscreenSnip)?.visibility = View.GONE
+        }
+    }
+
     private fun toggleRemoteFullscreen() {
         val screenFrame = findViewById<View>(R.id.screenFrame)
         val parent = screenFrame.parent as? android.view.ViewGroup ?: return
@@ -1040,6 +1067,9 @@ class MainActivity : Activity(), WebSocketManager.Listener {
             remoteChrome?.setWatchMode(watchMode)
             if (connected && !isRemoteFullscreen) toggleRemoteFullscreen()
             if (!connected && isRemoteFullscreen) toggleRemoteFullscreen()
+            // The connected session has one navigation layer: RemoteControlChrome.
+            // Hide legacy XML menus and in-screen shortcuts to prevent duplicate controls.
+            applyRemoteSessionChrome(connected)
             tvConnection.text = if (connected) "● 在线" else "● 离线"
             tvConnection.setTextColor(if (connected) 0xFF55D6BE.toInt() else 0xFFF0B45A.toInt())
             findViewById<Button>(R.id.btnConnect).text = if (connected) "断开" else "重新搜索局域网"

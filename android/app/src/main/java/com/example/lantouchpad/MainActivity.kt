@@ -1,14 +1,17 @@
 package com.example.lantouchpad
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -32,7 +35,7 @@ import org.json.JSONObject
 import java.util.concurrent.ThreadLocalRandom
 
 class MainActivity : Activity(), WebSocketManager.Listener {
-    private lateinit var ws: WebSocketManager
+    private lateinit var ws: ConnectionProvider
     private lateinit var screenView: ScreenView
     private lateinit var cropOverlay: CropOverlayView
     private lateinit var touchpadView: TouchpadView
@@ -63,8 +66,11 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     private var activeFileId = -1L
     private var activeFileDirection = ""
     private var filePaused = false
-    private var qualityValue = "saver"
-    private var fpsValue = 15
+    private var qualityValue = "hd8"
+    private var fpsValue = 30
+    private var bitrateValue = 8
+    private var watchMode = false
+    private var remoteChrome: RemoteControlChrome? = null
     private var monitorValue = 1
     private var monitorIndices = mutableListOf(1)
     private var seenFirstFrame = false
@@ -84,11 +90,16 @@ class MainActivity : Activity(), WebSocketManager.Listener {
             View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
             )
-        ws = WebSocketManager(this)
+        ws = WebSocketConnectionProvider(WebSocketManager(this))
+        val uiPrefs = getSharedPreferences("remote_control_ui", Context.MODE_PRIVATE)
+        qualityValue = uiPrefs.getString("quality", "hd8") ?: "hd8"
+        fpsValue = uiPrefs.getInt("fps", 30)
+        bitrateValue = uiPrefs.getInt("custom_bitrate", 8)
+        monitorValue = uiPrefs.getInt("monitor", 1)
         inputMode = when (savedInstanceState?.getString("inputMode")) {
             "DIRECT" -> InputMode.DIRECT
             "GAMEPAD" -> InputMode.GAMEPAD
-            else -> InputMode.RELATIVE
+            else -> if (uiPrefs.getString("input_mode", "direct") == "relative") InputMode.RELATIVE else InputMode.DIRECT
         }
         bindLayout(savedInstanceState?.getString("host") ?: getPreferences(Context.MODE_PRIVATE).getString("last_host", "") ?: "")
     }
@@ -117,6 +128,7 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         setupControls()
         buildKeyboard()
         applyInputMode(sendReset = false)
+        installRemoteChrome()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -124,9 +136,13 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         // A finger or key may still be held when Android swaps the qualified layout.
         if (::ws.isInitialized && ws.isConnected()) sendStateReset()
         val host = if (::etHost.isInitialized) etHost.text.toString() else ""
+        val keepFullscreen = isRemoteFullscreen
         isRemoteFullscreen = false
         bindLayout(host)
-        if (ws.isConnected()) ws.sendScreenControl(qualityValue, fpsValue, monitorValue)
+        if (ws.isConnected()) {
+            if (keepFullscreen) toggleRemoteFullscreen()
+            ws.sendScreenControl(qualityValue, fpsValue, monitorValue, bitrateValue)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -136,22 +152,24 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     }
 
     private fun setupSpinners() {
-        val qualityLabels = listOf("省流", "标清", "高清", "自适应")
+        val qualityLabels = listOf("自动", "高清 8M", "超清 14M", "原画 30M", "自定义码率")
+        val qualityValues = listOf("adaptive", "hd8", "uhd14", "original30", "custom")
         spQuality.adapter = spinnerAdapter(qualityLabels)
-        spQuality.setSelection(listOf("saver", "standard", "hd", "adaptive").indexOf(qualityValue).coerceAtLeast(0))
+        spQuality.setSelection(qualityValues.indexOf(qualityValue).coerceAtLeast(0))
         spQuality.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                qualityValue = listOf("saver", "standard", "hd", "adaptive").getOrElse(position) { "saver" }
+                qualityValue = qualityValues.getOrElse(position) { "hd8" }
                 sendScreenSettings()
             }
         }
-        spFps.adapter = spinnerAdapter(listOf("15 FPS", "30 FPS", "60 FPS"))
-        spFps.setSelection(listOf(15, 30, 60).indexOf(fpsValue).coerceAtLeast(0))
+        val fpsValues = listOf(30, 60, 90, 144)
+        spFps.adapter = spinnerAdapter(fpsValues.map { "$it FPS" })
+        spFps.setSelection(fpsValues.indexOf(fpsValue).coerceAtLeast(0))
         spFps.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                fpsValue = listOf(15, 30, 60).getOrElse(position) { 15 }
+                fpsValue = fpsValues.getOrElse(position) { 30 }
                 sendScreenSettings()
             }
         }
@@ -171,7 +189,7 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         }
 
     private fun sendScreenSettings() {
-        if (ws.isConnected()) ws.sendScreenControl(qualityValue, fpsValue, monitorValue)
+        if (ws.isConnected()) ws.sendScreenControl(qualityValue, fpsValue, monitorValue, bitrateValue)
         if (::tvScreenStatus.isInitialized) {
             tvScreenStatus.text = "画面：${qualityLabel()} · $fpsValue FPS · 显示器 $monitorValue"
         }
@@ -192,7 +210,7 @@ class MainActivity : Activity(), WebSocketManager.Listener {
                 getPreferences(Context.MODE_PRIVATE).edit().putString("last_host", raw).apply()
                 tvConnection.text = "● 连接中"
                 tvConnection.setTextColor(0xFFFFC66D.toInt())
-                ws.connect(url)
+                connectWithToken(url)
             }
         }
 
@@ -291,6 +309,101 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         })
     }
 
+    private fun connectWithToken(url: String) {
+        val tokenInput = EditText(this).apply {
+            hint = "输入 Windows 服务端显示的连接令牌"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(ConnectionTokenStore.load(this@MainActivity).orEmpty())
+            setSelection(text.length)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("局域网连接验证")
+            .setMessage("请在 Windows LAN Touchpad 控制中心的运行日志中找到连接令牌。该令牌只用于本地局域网配对，不是云账号或会员登录。")
+            .setView(tokenInput)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("连接") { _, _ ->
+                val token = tokenInput.text.toString().trim()
+                if (token.isBlank()) {
+                    toast("连接令牌不能为空")
+                } else {
+                    try {
+                        ConnectionTokenStore.save(this, token)
+                    } catch (error: Exception) {
+                        toast("令牌无法加密保存，将仅用于本次连接：${error.message}")
+                    }
+                    tvConnection.text = "● 验证中"
+                    tvConnection.setTextColor(0xFFFFC66D.toInt())
+                    ws.connect(url, token)
+                }
+            }
+            .show()
+    }
+
+    private fun installRemoteChrome() {
+        remoteChrome = RemoteControlChrome(this, findViewById(R.id.screenFrame)) { action, value, enabled ->
+            when (action) {
+                "disconnect" -> {
+                    sendStateReset()
+                    ws.disconnect()
+                    watchMode = false
+                }
+                "rotate" -> {
+                    requestedOrientation = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    } else {
+                        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    }
+                }
+                "watch" -> {
+                    watchMode = enabled == true
+                    if (watchMode) sendStateReset()
+                }
+                "input_mode" -> setInputMode(if (value == "direct") InputMode.DIRECT else InputMode.RELATIVE)
+                "fps" -> {
+                    fpsValue = value?.toIntOrNull()?.coerceIn(15, 144) ?: 30
+                    sendScreenSettings()
+                }
+                "quality" -> {
+                    qualityValue = value ?: "hd8"
+                    sendScreenSettings()
+                }
+                "bitrate" -> {
+                    bitrateValue = value?.toIntOrNull()?.coerceIn(2, 30) ?: 8
+                    qualityValue = "custom"
+                    sendScreenSettings()
+                }
+                "monitor" -> {
+                    monitorValue = value?.toIntOrNull() ?: 1
+                    sendScreenSettings()
+                }
+                "setting" -> {
+                    if (value == "virtual_mouse") {
+                        setInputMode(if (enabled == true) InputMode.RELATIVE else InputMode.DIRECT)
+                    } else {
+                        sendJson(JSONObject().put("type", "remote_setting")
+                            .put("key", value).put("enabled", enabled == true))
+                    }
+                }
+                "mouse" -> value?.let { sendJson(JSONObject(it)) }
+                "keyboard" -> showKeyboard(true)
+                "gamepad" -> {
+                    showKeyboard(false)
+                    setInputMode(InputMode.GAMEPAD)
+                }
+                "screenshot" -> beginRegionScreenshot()
+                "scale" -> cycleScale()
+                "upload" -> chooseUploadFile()
+                "download" -> requestPcFilePicker()
+                "clipboard_send" -> sendPhoneClipboard()
+                "clipboard_get" -> sendJson(JSONObject().put("type", "clipboard_get"))
+            }
+        }
+        remoteChrome?.attachKeyboardPanel(findViewById(R.id.keyboardPanel))
+        remoteChrome?.attachGamepadPanel(findViewById(R.id.gamepadPanel))
+        remoteChrome?.setGamepadMode(inputMode == InputMode.GAMEPAD)
+        remoteChrome?.setConnected(ws.isConnected())
+    }
+
     private fun normalizeWebSocketUrl(raw: String): String? {
         if (raw.isBlank()) return null
         var value = raw.trim().removeSuffix("/")
@@ -356,7 +469,14 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     private fun setInputMode(mode: InputMode) {
         if (inputMode == mode) return
         inputMode = mode
+        getSharedPreferences("remote_control_ui", Context.MODE_PRIVATE).edit()
+            .putString("input_mode", when (mode) {
+                InputMode.DIRECT -> "direct"
+                InputMode.RELATIVE -> "relative"
+                InputMode.GAMEPAD -> "gamepad"
+            }).apply()
         applyInputMode(sendReset = true)
+        remoteChrome?.setGamepadMode(mode == InputMode.GAMEPAD)
     }
 
     private fun handleDirectTouch(event: MotionEvent): Boolean {
@@ -524,8 +644,8 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         if (clip == null || clip.itemCount == 0) { toast("手机剪贴板为空"); return }
         val text = clip.getItemAt(0).coerceToText(this).toString()
         if (text.isBlank()) { toast("手机剪贴板没有文本内容"); return }
-        sendJson(JSONObject().put("type", "key").put("action", "text").put("text", text.take(16000)))
-        toast("手机剪贴板文本已发送到电脑")
+        sendJson(JSONObject().put("type", "clipboard_set").put("text", text.take(16000)))
+        toast("手机文本已写入电脑剪贴板")
     }
 
     private fun sendText() {
@@ -538,7 +658,10 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         imm.hideSoftInputFromWindow(etText.windowToken, 0)
     }
 
-    private fun sendJson(json: JSONObject) { ws.sendJson(json) }
+    private fun sendJson(json: JSONObject) {
+        if (watchMode && json.optString("type") in setOf("mouse", "key", "gamepad")) return
+        ws.sendJson(json)
+    }
 
     private fun sendStateReset() {
         sendJson(JSONObject().put("type", "state_reset"))
@@ -696,6 +819,7 @@ class MainActivity : Activity(), WebSocketManager.Listener {
 
     private fun showKeyboard(show: Boolean) {
         keyboardPanel.visibility = if (show) View.VISIBLE else View.GONE
+        remoteChrome?.setKeyboardVisible(show)
         if (show) {
             findViewById<View>(R.id.leftMenuPanel).visibility = View.GONE
             findViewById<View>(R.id.rightMenuPanel).visibility = View.GONE
@@ -781,6 +905,11 @@ class MainActivity : Activity(), WebSocketManager.Listener {
 
     override fun onConnectionChanged(connected: Boolean, detail: String) {
         runOnUiThread {
+            if (!connected) watchMode = false
+            remoteChrome?.setConnected(connected)
+            remoteChrome?.setWatchMode(watchMode)
+            if (connected && !isRemoteFullscreen) toggleRemoteFullscreen()
+            if (!connected && isRemoteFullscreen) toggleRemoteFullscreen()
             tvConnection.text = if (connected) "● 在线" else "● 离线"
             tvConnection.setTextColor(if (connected) 0xFF55D6BE.toInt() else 0xFFF0B45A.toInt())
             findViewById<Button>(R.id.btnConnect).text = if (connected) "断开" else "连接/重连"
@@ -788,7 +917,14 @@ class MainActivity : Activity(), WebSocketManager.Listener {
                 seenFirstFrame = false
                 tvScreenStatus.text = "已连接 · 协议协商中"
                 updateFileButtons()
-                ws.sendScreenControl(qualityValue, fpsValue, monitorValue)
+                ws.sendScreenControl(qualityValue, fpsValue, monitorValue, bitrateValue)
+                val securityPrefs = getSharedPreferences("remote_control_ui", Context.MODE_PRIVATE)
+                if (securityPrefs.getBoolean("mute_host", true)) {
+                    ws.sendJson(JSONObject().put("type", "remote_setting").put("key", "mute_host").put("enabled", true))
+                }
+                ws.sendJson(JSONObject().put("type", "remote_setting").put("key", "restore_audio").put("enabled", securityPrefs.getBoolean("restore_audio", true)))
+                ws.sendJson(JSONObject().put("type", "remote_setting").put("key", "lock_after_session").put("enabled", securityPrefs.getBoolean("lock_after_session", false)))
+                ws.sendJson(JSONObject().put("type", "remote_setting").put("key", "privacy_screen").put("enabled", securityPrefs.getBoolean("privacy_screen", false)))
             } else {
                 seenFirstFrame = false
                 tvScreenStatus.text = detail
@@ -885,6 +1021,9 @@ class MainActivity : Activity(), WebSocketManager.Listener {
                     spMonitor.adapter = spinnerAdapter(if (labels.isEmpty()) listOf("主显示器") else labels)
                     val selected = monitorIndices.indexOf(payload.optInt("selected_monitor", 1)).coerceAtLeast(0)
                     spMonitor.setSelection(selected)
+                    remoteChrome?.updateMonitors(labels.mapIndexed { index, label ->
+                        (indices.getOrElse(index) { index + 1 }) to label
+                    }, payload.optInt("selected_monitor", 1))
                     tvScreenStatus.text = "协议 v${payload.optInt("protocol_version", 1)} · 服务端已就绪"
                 }
             }
@@ -905,6 +1044,10 @@ class MainActivity : Activity(), WebSocketManager.Listener {
             "screen_stats" -> runOnUiThread {
                 tvScreenStatus.text = "${payload.optInt("width")}×${payload.optInt("height")} · " +
                     "${payload.optDouble("fps_actual", 0.0)} FPS · 队列 ${payload.optInt("queue_depth")}"
+                remoteChrome?.updateStreamStats(
+                    payload.optInt("width"), payload.optInt("height"),
+                    payload.optDouble("fps_actual", 0.0), payload.optDouble("bitrate_mbps", 0.0)
+                )
             }
             "clipboard_text" -> {
                 val text = payload.optString("text", "")
@@ -915,12 +1058,31 @@ class MainActivity : Activity(), WebSocketManager.Listener {
                 }
             }
             "screen_ctrl_ack" -> runOnUiThread { tvScreenStatus.text = "画面设置已应用 · ${qualityLabel()} · $fpsValue FPS" }
+            "remote_setting_ack" -> runOnUiThread {
+                val key = payload.optString("key", "")
+                val supported = payload.optBoolean("supported", false)
+                if (key == "privacy_screen" && supported) {
+                    remoteChrome?.setPrivacyScreenEnabled(payload.optBoolean("enabled", false))
+                }
+                if (key == "mute_host" && !supported) remoteChrome?.setHostMuteEnabled(false)
+                if (!supported) toast(payload.optString("message", "该设置暂不可用"))
+            }
+            "clipboard_set_ack" -> runOnUiThread {
+                toast(if (payload.optBoolean("ok", false)) "已写入 Windows 剪贴板" else payload.optString("message", "写入电脑剪贴板失败"))
+            }
             "error" -> runOnUiThread { toast(payload.optString("message", "服务端错误")) }
         }
     }
 
     private fun qualityLabel(): String = when (qualityValue) {
-        "standard" -> "标清"; "hd" -> "高清"; "adaptive" -> "自适应"; else -> "省流"
+        "adaptive" -> "自动"
+        "hd8" -> "高清 8M"
+        "uhd14" -> "超清 14M"
+        "original30" -> "原画 30M"
+        "custom" -> "自定义码率 $bitrateValue M"
+        "standard" -> "标清"
+        "hd" -> "高清"
+        else -> "省流"
     }
 
     private fun formatBytes(value: Long): String {

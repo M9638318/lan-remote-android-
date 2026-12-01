@@ -73,13 +73,15 @@ class WebSocketManager(private val listener: Listener) : Closeable {
     @Volatile private var socket: WebSocket? = null
     @Volatile private var connected = false
     @Volatile private var desiredUrl: String? = null
+    @Volatile private var desiredToken: String? = null
     @Volatile private var autoReconnect = true
     @Volatile private var reconnectAttempt = 0
     @Volatile private var negotiatedProtocol = 1
 
-    fun connect(url: String) {
+    fun connect(url: String, token: String) {
         if (closed.get()) return
         desiredUrl = url
+        desiredToken = token.trim()
         autoReconnect = true
         reconnectAttempt = 0
         startConnectionAttempt()
@@ -106,17 +108,17 @@ class WebSocketManager(private val listener: Listener) : Closeable {
                     return
                 }
                 socket = webSocket
-                connected = true
+                connected = false
                 reconnectAttempt = 0
                 negotiatedProtocol = 1
-                webSocket.send(JSONObject()
-                    .put("type", "client_hello")
-                    .put("client", "LAN Touchpad Android")
-                    .put("client_version", "2.0.0")
-                    .put("protocol_version", PROTOCOL_VERSION)
-                    .put("capabilities", org.json.JSONArray(listOf("absolute_touch", "relative_mouse", "gamepad", "files_sha256", "clipboard_manual")))
-                    .toString())
-                listener.onConnectionChanged(true, "已连接，正在协商协议")
+                val token = desiredToken.orEmpty()
+                if (token.isBlank()) {
+                    autoReconnect = false
+                    webSocket.close(1008, "missing token")
+                    listener.onConnectionChanged(false, "缺少 Windows 连接令牌")
+                    return
+                }
+                webSocket.send(JSONObject().put("type", "auth").put("token", token).toString())
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -125,6 +127,24 @@ class WebSocketManager(private val listener: Listener) : Closeable {
                     val json = JSONObject(text)
                     val type = json.optString("type", "")
                     when (type) {
+                        "auth_ok" -> {
+                            connected = true
+                            reconnectAttempt = 0
+                            webSocket.send(JSONObject()
+                                .put("type", "client_hello")
+                                .put("client", "LAN Touchpad Android")
+                                .put("client_version", "2.3.0")
+                                .put("protocol_version", PROTOCOL_VERSION)
+                                .put("capabilities", org.json.JSONArray(listOf("absolute_touch", "relative_mouse", "gamepad", "files_sha256", "clipboard_manual")))
+                                .toString())
+                            listener.onConnectionChanged(true, "连接令牌验证通过，正在协商协议")
+                        }
+                        "auth_error" -> {
+                            connected = false
+                            autoReconnect = false
+                            desiredUrl = null
+                            listener.onConnectionChanged(false, json.optString("message", "连接令牌验证失败"))
+                        }
                         "file_start" -> {
                             val id = json.optLong("file_id", -1L)
                             listener.onFileStart(id, json.optString("name", "received_file"),
@@ -172,9 +192,14 @@ class WebSocketManager(private val listener: Listener) : Closeable {
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (!current()) return
                 connected = false
-                listener.onConnectionChanged(false, "连接已关闭：$reason")
+                listener.onConnectionChanged(false, if (code == 1008) "连接验证失败：$reason" else "连接已关闭：$reason")
                 cancelUploads()
                 closeDownloads()
+                if (code == 1008) {
+                    autoReconnect = false
+                    desiredUrl = null
+                    return
+                }
                 scheduleReconnect()
             }
 
@@ -202,6 +227,7 @@ class WebSocketManager(private val listener: Listener) : Closeable {
     fun disconnect() {
         autoReconnect = false
         desiredUrl = null
+        desiredToken = null
         generation.incrementAndGet()
         connected = false
         sendStateResetBestEffort()
@@ -219,9 +245,9 @@ class WebSocketManager(private val listener: Listener) : Closeable {
         return socket?.send(json.toString()) == true
     }
 
-    fun sendScreenControl(quality: String, fps: Int, monitor: Int = 1) {
+    fun sendScreenControl(quality: String, fps: Int, monitor: Int = 1, bitrateMbps: Int = 8) {
         sendJson(JSONObject().put("type", "screen_ctrl").put("quality", quality)
-            .put("fps", fps).put("monitor", monitor))
+            .put("fps", fps).put("monitor", monitor).put("bitrate_mbps", bitrateMbps))
     }
 
     fun requestPcFilePicker() {

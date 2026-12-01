@@ -7,12 +7,19 @@
 - 文本帧承载 JSON 控制/状态消息；二进制帧承载屏幕 JPEG 或文件分块。
 - 多字节整数使用网络字节序（Big Endian）。
 - 文件块大小为 64 KiB；最后一块可更短。
-- v2 客户端连接后发送 `client_hello`；旧 v1 客户端不发送该消息时，服务端保持基础 v1 行为。
+- 所有客户端必须先通过本地配对令牌验证；更新后的服务端不接受未验证的旧客户端。
+- 验证成功后，v2 客户端再发送 `client_hello`；协商版本不得高于服务端支持版本。
 - v2 新增能力按服务端 `hello_ack.capabilities` 声明为准；协商版本不得高于服务端支持版本。
 
 ## 2. 版本协商与能力
 
-Android 连接后发送：
+Android 建立 WebSocket 后首先发送本地配对令牌：
+
+```json
+{"type":"auth","token":"<Windows 控制中心显示的令牌>"}
+```
+
+服务端验证成功后回复 `auth_ok`。随后 Android 才发送协议协商消息：
 
 ```json
 {"type":"client_hello","client":"LAN Touchpad Android","client_version":"2.0.0","protocol_version":2,"capabilities":["absolute_touch","relative_mouse","gamepad","files_sha256","clipboard_manual"]}
@@ -104,7 +111,7 @@ Android 解码 JPEG 并显示。客户端合并待解码画面，避免网络较
 {"type":"screen_ctrl","quality":"adaptive","fps":30,"monitor":1}
 ```
 
-`quality` 支持 `saver | standard | hd | adaptive`；`fps` 支持 `15 | 30 | 60`；`monitor` 使用 `hello_ack.monitors` 中的 `index`。
+`quality` 支持旧档位 `saver | standard | hd | adaptive`，新增 `hd8 | uhd14 | original30 | custom`；`fps` 支持 `15 | 30 | 60 | 90 | 144`；`monitor` 使用 `hello_ack.monitors` 中的 `index`。
 
 | 档位 | 最大输出尺寸 | JPEG quality |
 |---|---:|---:|
@@ -170,3 +177,17 @@ WebSocket 自身也启用 ping/pong。无效 JSON、超长控制消息、未知�
 ## 7. 安全边界
 
 这是无账号、无配对码、无 TLS 的可信局域网工具。服务端绑定 `0.0.0.0:8765`，任何能访问该端口的设备都可能控制鼠标键盘、虚拟手柄并向电脑发送文件。仅在自己控制的家庭/实验室 LAN 使用；不要配置路由器端口映射，不要对公用网络开放 Windows 防火墙端口，不要在公共 Wi-Fi 或互联网暴露服务。
+
+
+### 4.7 远程安全设置（协议 v2 扩展）
+
+```json
+{"type":"remote_setting","key":"lock_after_session","enabled":true}
+{"type":"remote_setting","key":"mute_host","enabled":true}
+{"type":"remote_setting","key":"restore_audio","enabled":true}
+{"type":"remote_setting","key":"privacy_screen","enabled":true}
+```
+
+Windows 回复 `remote_setting_ack`，字段包括 `key`、`enabled`、`supported` 和 `message`。当前 Windows 端实际支持：远程结束后锁屏、被控端静音/恢复原音量，以及尽力关闭/恢复物理显示器。音量功能需要安装 `pycaw`；缺少依赖时会明确返回不支持。自动解锁、指纹凭据保护、按键映射编辑器、平板多点触控扩展和虚拟显示器尚未启用，客户端应显示为不可用而不能假报成功。剪贴板由用户打开安全面板开关后手动触发：`clipboard_set` 将 Android 文字写入 Windows 剪贴板并回复 `clipboard_set_ack`；`clipboard_get` 将 Windows 纯文本以 `clipboard_text` 返回，不在后台静默轮询。
+
+`bitrate_mbps` 是 2–30 Mbps 的目标码率提示。JPEG 帧按目标码率分配近似单帧大小并调整压缩质量；由于 JPEG 帧大小随内容变化，该机制是尽力控制，不是严格恒定码率（CBR）。90/144 FPS 也是请求上限，实际帧率以 `screen_stats.fps_actual` 为准。

@@ -19,6 +19,8 @@ from typing import Any
 import mss
 import pyautogui
 import websockets
+import auth_token
+import remote_features
 from PIL import Image
 
 try:
@@ -49,16 +51,23 @@ if getattr(sys, "frozen", False) and os.environ.get("LOCALAPPDATA"):
 else:
     USER_DATA_DIR = APP_DIR
 RECEIVED_DIR = USER_DATA_DIR / "received"
+AUTH_BASE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / ".local" / "share"))) / "LAN Touchpad"
+AUTH_TOKEN_PATH = AUTH_BASE_DIR / "auth.token"
+_AUTH_TOKEN: str | None = None
 MAX_FILE_SIZE = 20 * 1024 * 1024 * 1024  # 20 GiB safety ceiling per transfer.
 MAX_TEXT_LENGTH = 16_000
 MAX_SEND_QUEUE = 32
 
 QUALITY_PRESETS = {
-    "saver": {"width": 512, "height": 288, "jpeg": 28},
-    "standard": {"width": 1280, "height": 720, "jpeg": 55},
-    "hd": {"width": 1920, "height": 1080, "jpeg": 78},
+    "saver": {"width": 512, "height": 288, "jpeg": 28, "target_mbps": 2},
+    "standard": {"width": 1280, "height": 720, "jpeg": 55, "target_mbps": 4},
+    "hd": {"width": 1920, "height": 1080, "jpeg": 78, "target_mbps": 8},
+    "hd8": {"width": 1920, "height": 1080, "jpeg": 80, "target_mbps": 8},
+    "uhd14": {"width": 2560, "height": 1440, "jpeg": 84, "target_mbps": 14},
+    "original30": {"width": 3840, "height": 2160, "jpeg": 90, "target_mbps": 30},
+    "custom": {"width": 3840, "height": 2160, "jpeg": 88, "target_mbps": None},
 }
-VALID_FPS = {15, 30, 60}
+VALID_FPS = {15, 30, 60, 90, 144}
 
 KEY_MAP = {
     "CTRL": "ctrl", "ALT": "alt", "SHIFT": "shift", "WIN": "winleft",
@@ -266,8 +275,9 @@ class OutgoingFile:
 @dataclass
 class ClientSession:
     websocket: Any
-    quality: str = "saver"
-    fps: int = 15
+    quality: str = "hd8"
+    fps: int = 30
+    target_bitrate_mbps: int = 8
     monitor_index: int = 1
     protocol_version: int = 1
     incoming: dict[int, IncomingFile] = field(default_factory=dict)
@@ -283,6 +293,7 @@ class ClientSession:
     sender_task: asyncio.Task | None = None
     last_metrics_at: float = field(default_factory=time.monotonic)
     metrics_frames: int = 0
+    metrics_bytes: int = 0
     last_resolution: tuple[int, int] = (0, 0)
     monitor_rect: dict[str, int] = field(default_factory=lambda: {"left": 0, "top": 0, "width": 1, "height": 1})
     closed: bool = False
@@ -344,6 +355,7 @@ async def sender_loop(session: ClientSession) -> None:
                 await session.websocket.send(payload)
                 if isinstance(payload, bytes) and payload[:1] == bytes([MAGIC_SCREEN]):
                     session.metrics_frames += 1
+                    session.metrics_bytes += len(payload)
             finally:
                 session.send_queue.task_done()
     except websockets.ConnectionClosed:
@@ -392,9 +404,21 @@ def capture_jpeg(session: ClientSession, quality_name: str) -> tuple[bytes | Non
         preset = QUALITY_PRESETS[quality_name]
         image.thumbnail((preset["width"], preset["height"]), Image.Resampling.LANCZOS)
         width, height = image.size
-        buffer = io.BytesIO()
-        image.save(buffer, format="JPEG", quality=preset["jpeg"], optimize=False)
-        return buffer.getvalue(), width, height
+        target_mbps = session.target_bitrate_mbps if quality_name == "custom" else preset.get("target_mbps")
+        jpeg_quality = int(preset["jpeg"])
+        budget_bytes = None
+        if target_mbps:
+            # Per-frame budget is a best-effort JPEG quality target, not a hard CBR guarantee.
+            budget_bytes = max(1024, int((float(target_mbps) * 1_000_000 / 8) / max(1, session.fps) * 0.92))
+        encoded = b""
+        while True:
+            buffer = io.BytesIO()
+            image.save(buffer, format="JPEG", quality=jpeg_quality, optimize=False)
+            encoded = buffer.getvalue()
+            if budget_bytes is None or len(encoded) <= budget_bytes or jpeg_quality <= 36:
+                break
+            jpeg_quality = max(36, jpeg_quality - 8)
+        return encoded, width, height
     except Exception as exc:
         print(f"[屏幕] 截图失败：{exc}")
         return None, 0, 0
@@ -427,6 +451,7 @@ async def screen_stream(session: ClientSession) -> None:
             await session.send_json({
                 "type": "screen_stats",
                 "fps_actual": round(session.metrics_frames / elapsed, 1),
+                "bitrate_mbps": round(session.metrics_bytes * 8 / elapsed / 1_000_000, 2),
                 "queue_depth": session.send_queue.qsize(),
                 "width": session.last_resolution[0],
                 "height": session.last_resolution[1],
@@ -434,8 +459,9 @@ async def screen_stream(session: ClientSession) -> None:
                 "monitor": session.monitor_index,
             }, priority=2)
             session.metrics_frames = 0
+            session.metrics_bytes = 0
             session.last_metrics_at = now
-        interval = 1.0 / max(1, min(session.fps, 60))
+        interval = 1.0 / max(1, min(session.fps, 144))
         remaining = interval - (time.monotonic() - started)
         if remaining > 0:
             await asyncio.sleep(remaining)
@@ -776,7 +802,7 @@ async def handle_text(session: ClientSession, raw: str) -> None:
         session.protocol_version = min(max(requested, 1), PROTOCOL_VERSION)
         monitors, selected = await loop.run_in_executor(_CAPTURE_EXECUTOR, monitor_snapshot, session)
         await session.send_json({"type": "hello_ack", "protocol_version": session.protocol_version,
-                                 "server_version": "2.0.0", "chunk_size": CHUNK_SIZE,
+                                 "server_version": "2.3.0", "chunk_size": CHUNK_SIZE,
                                  "quality": session.quality, "fps": session.fps,
                                  "monitors": monitors, "selected_monitor": session.monitor_index,
                                  "capabilities": ["absolute_touch", "relative_mouse", "gamepad", "files_sha256",
@@ -799,13 +825,25 @@ async def handle_text(session: ClientSession, raw: str) -> None:
         except Exception:
             monitor = 1
             session.monitor_index = monitor
+        requested_bitrate = safe_int(data.get("bitrate_mbps", session.target_bitrate_mbps), session.target_bitrate_mbps)
+        session.target_bitrate_mbps = max(2, min(30, requested_bitrate))
+        if quality in QUALITY_PRESETS and QUALITY_PRESETS[quality].get("target_mbps"):
+            session.target_bitrate_mbps = int(QUALITY_PRESETS[quality]["target_mbps"])
         session.quality, session.fps, session.monitor_index = quality, fps, monitor
         await session.send_json({"type": "screen_ctrl_ack", "quality": quality, "fps": fps,
-                                 "monitor": monitor})
+                                 "bitrate_mbps": session.target_bitrate_mbps, "monitor": monitor})
         try:
             await session.send_json({"type": "monitors", "items": monitors, "selected": monitor})
         except Exception:
             pass
+    elif kind == "remote_setting":
+        try:
+            result = await loop.run_in_executor(_INPUT_EXECUTOR, remote_features.apply_remote_setting, session, data)
+        except Exception as exc:
+            result = {"type": "remote_setting_ack", "key": str(data.get("key", "")),
+                      "enabled": bool(data.get("enabled", False)), "supported": False,
+                      "message": f"设置应用失败：{exc}"}
+        await session.send_json(result)
     elif kind == "mouse":
         try:
             await loop.run_in_executor(_INPUT_EXECUTOR, do_mouse, session, data)
@@ -861,6 +899,13 @@ async def handle_text(session: ClientSession, raw: str) -> None:
             outgoing.cancelled = True
             outgoing.ready.set()
             outgoing.resume_event.set()
+    elif kind == "clipboard_set":
+        text = str(data.get("text", ""))[:MAX_TEXT_LENGTH]
+        try:
+            await loop.run_in_executor(_INPUT_EXECUTOR, set_windows_clipboard_text, text)
+            await session.send_json({"type": "clipboard_set_ack", "ok": True})
+        except Exception as exc:
+            await session.send_json({"type": "clipboard_set_ack", "ok": False, "message": f"写入 Windows 剪贴板失败：{exc}"})
     elif kind == "clipboard_get":
         try:
             text = await loop.run_in_executor(_INPUT_EXECUTOR, get_windows_clipboard_text)
@@ -877,6 +922,25 @@ async def client_handler(websocket: Any) -> None:
         await websocket.close(code=1013, reason="Only one controller is supported")
         return
 
+    expected_token = _AUTH_TOKEN or auth_token.load_or_create_token(AUTH_TOKEN_PATH)
+    try:
+        raw_auth = await asyncio.wait_for(websocket.recv(), timeout=10)
+        auth_message = json.loads(raw_auth) if isinstance(raw_auth, str) else {}
+        supplied_token = str(auth_message.get("token", "")) if isinstance(auth_message, dict) and auth_message.get("type") == "auth" else ""
+        if not auth_token.verify_token(supplied_token, expected_token):
+            await websocket.send(json.dumps({"type": "auth_error", "message": "Windows 连接令牌不正确，请重新输入。"}, ensure_ascii=False))
+            await websocket.close(code=1008, reason="authentication failed")
+            print(f"[安全] 拒绝未通过令牌验证的连接：{websocket.remote_address}")
+            return
+        await websocket.send(json.dumps({"type": "auth_ok", "server_version": "2.3.0"}))
+    except (asyncio.TimeoutError, json.JSONDecodeError, websockets.ConnectionClosed, TypeError) as exc:
+        print(f"[安全] 连接验证超时或握手无效：{exc}")
+        try:
+            await websocket.close(code=1008, reason="authentication required")
+        except Exception:
+            pass
+        return
+
     session = ClientSession(websocket)
     if vg is not None:
         try:
@@ -890,7 +954,7 @@ async def client_handler(websocket: Any) -> None:
     _ACTIVE = session
     session.sender_task = asyncio.create_task(sender_loop(session), name="ws-sender")
     print(f"[连接] Android 已连接：{websocket.remote_address}")
-    await session.send_json({"type": "hello", "server": "LAN Touchpad Server", "server_version": "2.0.0",
+    await session.send_json({"type": "hello", "server": "LAN Touchpad Server", "server_version": "2.3.0",
                              "protocol_version": PROTOCOL_VERSION, "chunk_size": CHUNK_SIZE,
                              "quality": session.quality, "fps": session.fps})
     streamer = asyncio.create_task(screen_stream(session), name="screen-stream")
@@ -904,6 +968,12 @@ async def client_handler(websocket: Any) -> None:
         pass
     finally:
         session.closed = True
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                _INPUT_EXECUTOR, remote_features.cleanup_remote_settings, session
+            )
+        except Exception as exc:
+            print(f"[安全] 会话清理失败：{exc}")
         streamer.cancel()
         try:
             await streamer
@@ -969,6 +1039,8 @@ async def console_loop(stop_event: asyncio.Event) -> None:
 
 
 async def main() -> None:
+    global _AUTH_TOKEN
+    _AUTH_TOKEN = auth_token.load_or_create_token(AUTH_TOKEN_PATH)
     pyautogui.FAILSAFE = True
     pyautogui.PAUSE = 0
     RECEIVED_DIR.mkdir(parents=True, exist_ok=True)
@@ -984,7 +1056,9 @@ async def main() -> None:
     else:
         print("  未能自动识别，请在 Windows 网络设置中查看本机 IPv4")
     print("接收文件目录：", RECEIVED_DIR.resolve())
-    print("安全提示：无账号/无加密，仅在可信局域网使用；不要将 8765 端口暴露到互联网。")
+    print("[安全] Android 配对令牌（仅输入到你自己的 LAN Touchpad 客户端）：")
+    print(_AUTH_TOKEN)
+    print("安全提示：连接需要本地令牌验证，但当前 WebSocket 未启用 TLS；仅在可信局域网使用，不要将 8765 端口暴露到互联网。")
     print("=" * 64)
 
     async with websockets.serve(

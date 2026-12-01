@@ -13,6 +13,9 @@ import websockets
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER_PATH = ROOT / "windows" / "server.py"
+WINDOWS_DIR = ROOT / "windows"
+if str(WINDOWS_DIR) not in sys.path:
+    sys.path.insert(0, str(WINDOWS_DIR))
 
 # The server is intended for Windows. These lightweight substitutes allow protocol,
 # file-integrity and state-management tests to run on the cross-platform CI runner.
@@ -249,10 +252,35 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(isinstance(item, str) and '"hello_ack"' in item for item in payloads))
 
 
+    async def test_clipboard_set_writes_text(self):
+        original = server.set_windows_clipboard_text
+        received = []
+        server.set_windows_clipboard_text = lambda value: received.append(value)
+        try:
+            await server.handle_text(self.session, json.dumps({"type": "clipboard_set", "text": "from phone"}))
+            self.assertEqual(received, ["from phone"])
+            messages = [json.loads(item[2]) for item in list(self.session.send_queue._queue) if isinstance(item[2], str)]
+            ack = next(item for item in messages if item.get("type") == "clipboard_set_ack")
+            self.assertTrue(ack.get("ok"))
+        finally:
+            server.set_windows_clipboard_text = original
+
     async def test_real_websocket_v2_handshake_and_controls(self):
+        server.AUTH_TOKEN_PATH = Path(tempfile.gettempdir()) / "lan-touchpad-v2.3-test-auth.token"
+        server._AUTH_TOKEN = server.auth_token.load_or_create_token(server.AUTH_TOKEN_PATH)
+        test_token = server._AUTH_TOKEN
         async with websockets.serve(server.client_handler, "127.0.0.1", 0, compression=None) as listener:
+            bad_auth_rejected = False
+            async with websockets.connect(f"ws://127.0.0.1:{listener.sockets[0].getsockname()[1]}", ping_interval=None) as bad_client:
+                await bad_client.send(json.dumps({"type": "auth", "token": "wrong-token"}))
+                error = json.loads(await asyncio.wait_for(bad_client.recv(), timeout=3))
+                bad_auth_rejected = error.get("type") == "auth_error"
+            self.assertTrue(bad_auth_rejected)
             port = listener.sockets[0].getsockname()[1]
             async with websockets.connect(f"ws://127.0.0.1:{port}", ping_interval=None) as client:
+                await client.send(json.dumps({"type": "auth", "token": test_token}))
+                auth_ack = json.loads(await asyncio.wait_for(client.recv(), timeout=3))
+                self.assertEqual(auth_ack.get("type"), "auth_ok")
                 greeting = json.loads(await asyncio.wait_for(client.recv(), timeout=3))
                 self.assertEqual(greeting.get("type"), "hello")
                 await client.send(json.dumps({"type": "client_hello", "protocol_version": 2}))
@@ -275,6 +303,17 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                         if payload.get("type") == "screen_ctrl_ack":
                             ack = payload
                 self.assertEqual(ack.get("monitor"), 2)
+
+                await client.send(json.dumps({"type": "screen_ctrl", "quality": "uhd14", "fps": 144, "monitor": 1, "bitrate_mbps": 14}))
+                high_ack = None
+                while high_ack is None:
+                    message = await asyncio.wait_for(client.recv(), timeout=3)
+                    if isinstance(message, str):
+                        payload = json.loads(message)
+                        if payload.get("type") == "screen_ctrl_ack":
+                            high_ack = payload
+                self.assertEqual(high_ack.get("fps"), 144)
+                self.assertEqual(high_ack.get("bitrate_mbps"), 14)
 
                 await client.send(json.dumps({"type": "state_reset"}))
                 reset_ack = None

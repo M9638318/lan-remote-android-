@@ -1,6 +1,6 @@
 #define MyAppName "LAN Touchpad"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.1.0"
+  #define MyAppVersion "2.3.0"
 #endif
 #define MyAppPublisher "LAN Touchpad"
 #define MyAppExeName "LAN-Touchpad.exe"

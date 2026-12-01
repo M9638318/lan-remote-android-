@@ -48,8 +48,8 @@ if not exist "%~dp0build\work" mkdir "%~dp0build\work"
   --name "LAN-Touchpad" ^
   --distpath "%~dp0dist" --workpath "%~dp0build\work" --specpath "%~dp0build\spec" ^
   --collect-all mss --collect-all pyautogui --collect-all pyscreeze ^
-  --collect-all PIL --collect-all vgamepad ^
-  --hidden-import server --hidden-import tkinter.filedialog ^
+  --collect-all PIL --collect-all vgamepad --collect-all pycaw --collect-all comtypes ^
+  --hidden-import server --hidden-import auth_token --hidden-import remote_features --hidden-import pycaw.pycaw --hidden-import tkinter.filedialog ^
   "%~dp0gui.py"
 if errorlevel 1 goto :failed
 if not exist "%~dp0dist\LAN-Touchpad.exe" goto :failed

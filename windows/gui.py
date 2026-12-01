@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import ctypes
 import queue
 import subprocess
 import sys
@@ -11,15 +12,50 @@ from pathlib import Path
 
 import server
 
-BG = "#f3f5f9"
-CARD = "#ffffff"
-TEXT = "#172033"
-MUTED = "#667085"
-BLUE = "#2563eb"
-GREEN = "#16834a"
-AMBER = "#b7791f"
-RED = "#c0392b"
+BG = "#0b1018"
+CARD = "#18212d"
+TEXT = "#f3f6fb"
+MUTED = "#a6b2c4"
+BLUE = "#3b82f6"
+GREEN = "#34d399"
+AMBER = "#fbbf24"
+RED = "#fb7185"
 PORT = server.PORT
+
+
+def apply_windows_acrylic(root: tk.Tk) -> None:
+    """Enable the optional Windows DWM acrylic backdrop for the main window."""
+    if os.name != "nt":
+        return
+    try:
+        from ctypes import wintypes
+
+        class AccentPolicy(ctypes.Structure):
+            _fields_ = [
+                ("AccentState", wintypes.DWORD),
+                ("AccentFlags", wintypes.DWORD),
+                ("GradientColor", wintypes.DWORD),
+                ("AnimationId", wintypes.DWORD),
+            ]
+
+        class CompositionData(ctypes.Structure):
+            _fields_ = [
+                ("Attribute", ctypes.c_int),
+                ("Data", ctypes.POINTER(AccentPolicy)),
+                ("SizeOfData", ctypes.c_size_t),
+            ]
+
+        root.update_idletasks()
+        hwnd = root.winfo_id()
+        policy = AccentPolicy(4, 2, 0xCC202A38, 0)  # ACCENT_ENABLE_ACRYLICBLURBEHIND
+        data = CompositionData(19, ctypes.pointer(policy), ctypes.sizeof(policy))
+        setter = ctypes.windll.user32.SetWindowCompositionAttribute
+        setter.argtypes = [wintypes.HWND, ctypes.POINTER(CompositionData)]
+        setter.restype = ctypes.c_int
+        setter(hwnd, ctypes.byref(data))
+    except Exception:
+        # Dark solid surfaces remain readable if DWM acrylic is unavailable.
+        return
 
 
 def worker_command() -> list[str]:
@@ -35,6 +71,7 @@ class LanTouchpadApp:
         self.root.geometry("940x700")
         self.root.minsize(820, 620)
         self.root.configure(bg=BG)
+        self.root.after(100, lambda: apply_windows_acrylic(self.root))
         self.process: subprocess.Popen[str] | None = None
         self.events: queue.Queue[str] = queue.Queue()
         self.running = False
@@ -53,14 +90,19 @@ class LanTouchpadApp:
         except tk.TclError:
             pass
         style.configure("TFrame", background=BG)
-        style.configure("Card.TFrame", background=CARD)
+        style.configure("Card.TFrame", background=CARD, relief="flat")
         style.configure("TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 10))
         style.configure("Title.TLabel", background=BG, foreground=TEXT, font=("Segoe UI Variable Display", 23, "bold"))
         style.configure("Sub.TLabel", background=BG, foreground=MUTED, font=("Segoe UI", 10))
         style.configure("CardTitle.TLabel", background=CARD, foreground=TEXT, font=("Segoe UI", 11, "bold"))
         style.configure("CardText.TLabel", background=CARD, foreground=MUTED, font=("Segoe UI", 9))
-        style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"), padding=(14, 9))
-        style.configure("Treeview", font=("Segoe UI", 9), rowheight=25)
+        style.configure("Accent.TButton", background=BLUE, foreground="#ffffff", font=("Segoe UI", 10, "bold"), padding=(14, 9), borderwidth=0)
+        style.map("Accent.TButton", background=[("active", "#2563eb"), ("disabled", "#34445c")])
+        style.configure("TButton", background="#273446", foreground=TEXT, padding=(10, 7), borderwidth=0)
+        style.map("TButton", background=[("active", "#34445c")])
+        style.configure("TCheckbutton", background=BG, foreground=TEXT)
+        style.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=TEXT, font=("Segoe UI", 9), rowheight=28)
+        style.configure("Treeview.Heading", background="#202b3b", foreground=TEXT)
 
     def _card(self, parent: ttk.Frame, title: str, subtitle: str | None = None) -> ttk.Frame:
         frame = ttk.Frame(parent, style="Card.TFrame", padding=16)
@@ -89,7 +131,7 @@ class LanTouchpadApp:
         self.server_btn.pack(side="right")
 
         network = self._card(shell, "局域网连接地址", "让 Android 手机或平板连接到同一 Wi-Fi / 局域网")
-        self.address_box = tk.Listbox(network, height=3, font=("Consolas", 10), relief="flat", bg="#f7f9fc", fg=TEXT, activestyle="none")
+        self.address_box = tk.Listbox(network, height=3, font=("Consolas", 10), relief="flat", bg="#202a38", fg=TEXT, activestyle="none")
         self.address_box.pack(fill="x", pady=(0, 8))
         self._refresh_addresses()
         ttk.Button(network, text="复制选中的地址", command=self.copy_address).pack(anchor="e")
@@ -109,7 +151,7 @@ class LanTouchpadApp:
         log_card = self._card(shell, "运行日志", "实时显示服务启动、设备连接和错误信息")
         log_frame = ttk.Frame(log_card, style="Card.TFrame")
         log_frame.pack(fill="both", expand=True, pady=(8, 0))
-        self.log = tk.Text(log_frame, height=10, wrap="word", bg="#101828", fg="#e5e7eb", insertbackground="white", relief="flat", font=("Consolas", 9), state="disabled")
+        self.log = tk.Text(log_frame, height=10, wrap="word", bg="#0b111b", fg="#e5e7eb", insertbackground="white", relief="flat", font=("Consolas", 9), state="disabled")
         scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.log.yview)
         self.log.configure(yscrollcommand=scroll.set)
         self.log.pack(side="left", fill="both", expand=True)

@@ -21,12 +21,17 @@ class AndroidResourceTests(unittest.TestCase):
     def test_each_layout_has_unique_ids_and_all_kotlin_references(self):
         kotlin = "\n".join(path.read_text(encoding="utf-8") for path in (MAIN / "java" / "com" / "example" / "lantouchpad").glob("*.kt"))
         referenced = set(re.findall(r"R\.id\.([A-Za-z0-9_]+)", kotlin))
+        all_ids = set()
         for layout in LAYOUTS:
             source = layout.read_text(encoding="utf-8")
             ids = re.findall(r"\+id/([A-Za-z0-9_]+)", source)
             with self.subTest(layout=str(layout)):
                 self.assertEqual(len(ids), len(set(ids)), "layout contains duplicate resource IDs")
-                self.assertEqual(sorted(referenced - set(ids)), [], "Kotlin references missing from this layout")
+            all_ids.update(ids)
+        # Portrait and landscape layouts may intentionally define different views
+        # (e.g. mainColumn vs sidePanel). Require every Kotlin reference to exist
+        # in at least one layout, not in every layout.
+        self.assertEqual(sorted(referenced - all_ids), [], "Kotlin references missing from all layouts")
 
 
     def test_android_220_fullscreen_and_snipping_resources_exist(self):

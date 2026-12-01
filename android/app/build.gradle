@@ -7,16 +7,17 @@ android {
     namespace 'com.example.lantouchpad'
     compileSdk 35
 
-    // A fixed debug signing key is committed at android/app/debug.keystore so that
-    // every CI build is signed identically. Without this, GitHub-hosted runners
-    // regenerate ~/.android/debug.keystore each run, producing a different signing
-    // certificate each release and making in-place upgrades fail with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+    // A fixed signing key keeps every CI build identically signed, so upgrades install
+    // in place. GitHub-hosted runners otherwise regenerate ~/.android/debug.keystore each
+    // run, causing INSTALL_FAILED_UPDATE_INCOMPATIBLE. The keystore is restored from
+    // GitHub Secrets (ANDROID_KEYSTORE_BASE64 / password / alias / key password) at build
+    // time; build.gradle falls back to the repo-local debug.keystore for local builds.
     signingConfigs {
         debug {
             storeFile file('debug.keystore')
-            storePassword 'android'
-            keyAlias 'androiddebugkey'
-            keyPassword 'android'
+            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: 'android'
+            keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: 'androiddebugkey'
+            keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: 'android'
         }
     }
 

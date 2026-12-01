@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(LanTouchInjector LANGUAGES CXX)
+add_library(LanTouchInjector SHARED touch_injector.cpp)
+target_compile_features(LanTouchInjector PRIVATE cxx_std_17)
+target_compile_definitions(LanTouchInjector PRIVATE WIN32_LEAN_AND_MEAN)
+set_target_properties(LanTouchInjector PROPERTIES OUTPUT_NAME "LanTouchInjector")

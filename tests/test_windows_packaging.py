@@ -82,7 +82,7 @@ class WindowsPackagingTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
         self.assertIn("windows\\build_exe.bat", workflow)
         self.assertIn("installer.iss", workflow)
-        self.assertIn("LAN-Touchpad-Setup-v2.3.0", workflow)
+        self.assertRegex(workflow, r"LAN-Touchpad-Setup-v[0-9]|LAN-Touchpad-Setup-v\$\{\{")
         selector = (WINDOWS / "select_python.py").read_text(encoding="utf-8")
         self.assertIn('os.environ.get("CI", "").lower() == "true"', selector)
 

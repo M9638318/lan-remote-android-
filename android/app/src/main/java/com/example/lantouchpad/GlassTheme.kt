@@ -50,7 +50,7 @@ object GlassTheme {
         return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(fill, 0xDD101A29.toInt())).apply {
             cornerRadius = 16f * density
-            setStroke(density, 0x6655D6BE)
+            setStroke(density.toInt().coerceAtLeast(1), 0x6655D6BE.toInt())
         }
     }
 
@@ -64,7 +64,7 @@ object GlassTheme {
         }
         val shape = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply {
             cornerRadius = button.resources.displayMetrics.density * 12f
-            setStroke(button.resources.displayMetrics.density, 0x6655D6BE)
+            setStroke(button.resources.displayMetrics.density.toInt().coerceAtLeast(1), 0x6655D6BE.toInt())
         }
         val mask = GradientDrawable().apply {
             cornerRadius = button.resources.displayMetrics.density * 12f
@@ -82,7 +82,7 @@ object GlassTheme {
         editText.background = GradientDrawable().apply {
             cornerRadius = 10f * density
             setColor(0xCC111D2C.toInt())
-            setStroke(density, 0x6655D6BE)
+            setStroke(density.toInt().coerceAtLeast(1), 0x6655D6BE.toInt())
         }
         editText.setTextColor(TEXT)
         editText.setHintTextColor(MUTED)

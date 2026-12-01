@@ -233,7 +233,7 @@ class RemoteControlChrome(
             clipToPadding = false
             setPadding(0, dp(8), 0, dp(4))
         }
-        scroll.addView(body, ScrollView.LayoutParams(-1, -2))
+        scroll.addView(body, FrameLayout.LayoutParams(-1, -2))
         panel.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
     }
 
@@ -243,7 +243,7 @@ class RemoteControlChrome(
         railScroll.setPadding(dp(4), dp(7), dp(4), dp(7))
         rail.orientation = LinearLayout.VERTICAL
         rail.gravity = Gravity.CENTER_HORIZONTAL
-        railScroll.addView(rail, ScrollView.LayoutParams(-1, -2))
+        railScroll.addView(rail, FrameLayout.LayoutParams(-1, -2))
         rebuildRail()
     }
 

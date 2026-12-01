@@ -169,7 +169,8 @@ jobs:
           done
           echo "Publishing files:"
           ls -lh publish/
+          NOTES=$(printf '## LAN Touchpad v%s\n\nAndroid APK + Windows 控制中心 + Windows 安装包（由 GitHub Actions 自动构建发布）。\n\n- 分支：%s\n- Commit：%s\n' "$VERSION" "$GITHUB_REF_NAME" "$GITHUB_SHA")
           gh release create "$TAG" publish/* \
             --title "LAN Touchpad v${VERSION}" \
-            --notes "Official build of LAN Touchpad v${VERSION} (Android APK + Windows GUI & installer). Built from commit ${GITHUB_SHA}."
+            --notes "$NOTES"
           echo "Created official release $TAG"

@@ -11,6 +11,9 @@ import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -81,6 +84,11 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     private var directScrollMode = false
     private var directLastCentroidY = 0f
     private var directPendingScrollPx = 0f
+    private var lanDiscoveryClient: LanDiscoveryClient? = null
+    private val discoveredDevices = LinkedHashMap<String, LanDiscoveryClient.Device>()
+    private val discoveryHandler = Handler(Looper.getMainLooper())
+    private var discoverySelectionPending = false
+    private var lastAutoConnectUrl = ""
 
     private enum class InputMode { RELATIVE, DIRECT, GAMEPAD }
 
@@ -102,6 +110,7 @@ class MainActivity : Activity(), WebSocketManager.Listener {
             else -> if (uiPrefs.getString("input_mode", "direct") == "relative") InputMode.RELATIVE else InputMode.DIRECT
         }
         bindLayout(savedInstanceState?.getString("host") ?: getPreferences(Context.MODE_PRIVATE).getString("last_host", "") ?: "")
+        startLanDiscovery()
     }
 
     private fun bindLayout(hostValue: String = "") {
@@ -124,11 +133,22 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         keyboardPanel = findViewById(R.id.keyboardPanel)
         keyboardContainer = findViewById(R.id.keyboardContainer)
         etHost.setText(hostValue)
+        etHost.visibility = View.GONE
+        findViewById<Button>(R.id.btnConnect).apply {
+            text = "搜索局域网"
+            layoutParams = layoutParams.apply { width = android.view.ViewGroup.LayoutParams.MATCH_PARENT }
+        }
         setupSpinners()
         setupControls()
         buildKeyboard()
         applyInputMode(sendReset = false)
         installRemoteChrome()
+        GlassTheme.apply(findViewById(R.id.root))
+        applyAdaptiveMetrics()
+        findViewById<Button>(R.id.btnConnect).setOnLongClickListener {
+            showManualAddressDialog()
+            true
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -202,16 +222,11 @@ class MainActivity : Activity(), WebSocketManager.Listener {
                 ws.disconnect()
                 return@setOnClickListener
             }
-            val raw = etHost.text.toString().trim()
-            val url = normalizeWebSocketUrl(raw)
-            if (url == null) {
-                toast("请输入有效的 Windows 局域网 IP 或 ws:// 地址")
-            } else {
-                getPreferences(Context.MODE_PRIVATE).edit().putString("last_host", raw).apply()
-                tvConnection.text = "● 连接中"
-                tvConnection.setTextColor(0xFFFFC66D.toInt())
-                connectWithToken(url)
-            }
+            lastAutoConnectUrl = ""
+            tvConnection.text = "● 搜索中"
+            tvConnection.setTextColor(0xFFFFC66D.toInt())
+            tvScreenStatus.text = "正在搜索同一局域网中的 Windows 电脑…"
+            toast("正在自动搜索局域网设备")
         }
 
         findViewById<Button>(R.id.btnTouchMode).setOnClickListener { setInputMode(InputMode.RELATIVE) }
@@ -309,16 +324,23 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         })
     }
 
-    private fun connectWithToken(url: String) {
+    private fun connectWithToken(url: String, requireToken: Boolean = false) {
+        if (!requireToken) {
+            tvConnection.text = "● 自动连接中"
+            tvConnection.setTextColor(0xFFFFC66D.toInt())
+            tvScreenStatus.text = "正在建立局域网连接…"
+            ws.connect(url, "")
+            return
+        }
         val tokenInput = EditText(this).apply {
-            hint = "输入 Windows 服务端显示的连接令牌"
+            hint = "Windows 连接令牌（公共网络备用）"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(ConnectionTokenStore.load(this@MainActivity).orEmpty())
             setSelection(text.length)
         }
         AlertDialog.Builder(this)
-            .setTitle("局域网连接验证")
-            .setMessage("请在 Windows LAN Touchpad 控制中心的运行日志中找到连接令牌。该令牌只用于本地局域网配对，不是云账号或会员登录。")
+            .setTitle("手动连接验证")
+            .setMessage("可信私人网络会自动免令牌连接；其他网络需要输入 Windows 连接令牌。")
             .setView(tokenInput)
             .setNegativeButton("取消", null)
             .setPositiveButton("连接") { _, _ ->
@@ -326,17 +348,125 @@ class MainActivity : Activity(), WebSocketManager.Listener {
                 if (token.isBlank()) {
                     toast("连接令牌不能为空")
                 } else {
-                    try {
-                        ConnectionTokenStore.save(this, token)
-                    } catch (error: Exception) {
-                        toast("令牌无法加密保存，将仅用于本次连接：${error.message}")
-                    }
-                    tvConnection.text = "● 验证中"
-                    tvConnection.setTextColor(0xFFFFC66D.toInt())
+                    try { ConnectionTokenStore.save(this, token) } catch (_: Exception) { }
                     ws.connect(url, token)
                 }
             }
             .show()
+    }
+
+    private fun startLanDiscovery() {
+        if (lanDiscoveryClient != null) return
+        lanDiscoveryClient = LanDiscoveryClient(applicationContext) { device ->
+            runOnUiThread {
+                val key = "${device.address}:${device.port}"
+                discoveredDevices[key] = device
+                if (ws.isConnected() || discoverySelectionPending) return@runOnUiThread
+                discoverySelectionPending = true
+                discoveryHandler.postDelayed({
+                    discoverySelectionPending = false
+                    if (ws.isConnected()) return@postDelayed
+                    val fresh = discoveredDevices.values
+                        .filter { SystemClock.elapsedRealtime() - it.lastSeenMillis < 6000L }
+                        .distinctBy { "${it.address}:${it.port}" }
+                    when (fresh.size) {
+                        0 -> tvScreenStatus.text = "未发现电脑 · 请确认两端连接同一私人 Wi-Fi"
+                        1 -> connectToDiscoveredDevice(fresh[0])
+                        else -> AlertDialog.Builder(this)
+                            .setTitle("发现多台 Windows 电脑")
+                            .setItems(fresh.map { "${it.name}  ·  ${it.address}" }.toTypedArray()) { _, index ->
+                                connectToDiscoveredDevice(fresh[index])
+                            }
+                            .setNegativeButton("稍后", null)
+                            .show()
+                    }
+                }, 2200L)
+            }
+        }
+        lanDiscoveryClient?.start()
+        tvScreenStatus.text = "局域网自动发现已启动 · 等待 Windows 电脑…"
+    }
+
+    private fun connectToDiscoveredDevice(device: LanDiscoveryClient.Device) {
+        val url = "ws://${device.address}:${device.port}"
+        if (url == lastAutoConnectUrl && ws.isConnected()) return
+        lastAutoConnectUrl = url
+        tvScreenStatus.text = "已发现 ${device.name} · 正在自动连接…"
+        connectWithToken(url)
+    }
+
+    private fun showManualAddressDialog() {
+        val input = EditText(this).apply {
+            hint = "例如 192.168.1.10 或 ws://192.168.1.10:8765"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            setText(etHost.text)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("手动添加 Windows 电脑")
+            .setMessage("正常情况下会自动发现设备。手动地址仅作为网络隔离或广播受限时的备用方式。")
+            .setView(input)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("连接") { _, _ ->
+                val value = input.text.toString().trim()
+                val url = normalizeWebSocketUrl(value)
+                if (url == null) toast("地址格式无效") else {
+                    etHost.setText(value)
+                    connectWithToken(url, requireToken = true)
+                }
+            }
+            .show()
+    }
+
+    private fun applyAdaptiveMetrics() {
+        val root = findViewById<android.view.ViewGroup>(R.id.root)
+        val fontScale = resources.configuration.fontScale.coerceIn(1.0f, 2.2f)
+        val tablet = resources.configuration.smallestScreenWidthDp >= 600
+        root.setPadding(dp(if (tablet) 8 else 4), dp(if (tablet) 8 else 4), dp(if (tablet) 8 else 4), dp(4))
+
+        fun scaleFixedHeight(view: View) {
+            val params = view.layoutParams ?: return
+            if (params.height <= 0 || fontScale <= 1.05f) return
+            val heightDp = (params.height / resources.displayMetrics.density).toInt()
+            if (heightDp in 12..110) {
+                val extra = dp((heightDp * (fontScale - 1f) * 0.85f).toInt())
+                if (extra > 0) {
+                    params.height += extra
+                    view.layoutParams = params
+                }
+            }
+        }
+
+        fun visit(group: android.view.ViewGroup) {
+            for (index in 0 until group.childCount) {
+                val child = group.getChildAt(index)
+                if (child is Button) {
+                    child.isAllCaps = false
+                    child.maxLines = 2
+                    child.ellipsize = android.text.TextUtils.TruncateAt.END
+                    child.gravity = android.view.Gravity.CENTER
+                    child.setPadding(dp(8), dp(4), dp(8), dp(4))
+                    scaleFixedHeight(child)
+                } else if (child is TextView) {
+                    child.isSingleLine = false
+                    child.maxLines = 3
+                    child.ellipsize = android.text.TextUtils.TruncateAt.END
+                    scaleFixedHeight(child)
+                }
+                if (child is GridLayout) scaleFixedHeight(child)
+                if (child is LinearLayout && child.orientation == LinearLayout.HORIZONTAL) scaleFixedHeight(child)
+                if (child is android.view.ViewGroup) visit(child)
+            }
+        }
+        visit(root)
+
+        val sidePanel = findViewById<View>(R.id.sidePanel)
+        if (sidePanel != null && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            val widthDp = resources.configuration.screenWidthDp
+            val ratio = if (tablet) 0.40f else 0.44f
+            val target = (widthDp * ratio).toInt().coerceIn(250, 500)
+            sidePanel.layoutParams = sidePanel.layoutParams.apply { width = dp(target) }
+        }
     }
 
     private fun installRemoteChrome() {
@@ -912,7 +1042,7 @@ class MainActivity : Activity(), WebSocketManager.Listener {
             if (!connected && isRemoteFullscreen) toggleRemoteFullscreen()
             tvConnection.text = if (connected) "● 在线" else "● 离线"
             tvConnection.setTextColor(if (connected) 0xFF55D6BE.toInt() else 0xFFF0B45A.toInt())
-            findViewById<Button>(R.id.btnConnect).text = if (connected) "断开" else "连接/重连"
+            findViewById<Button>(R.id.btnConnect).text = if (connected) "断开" else "重新搜索局域网"
             if (connected) {
                 seenFirstFrame = false
                 tvScreenStatus.text = "已连接 · 协议协商中"
@@ -1102,6 +1232,9 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     }
 
     override fun onDestroy() {
+        discoveryHandler.removeCallbacksAndMessages(null)
+        lanDiscoveryClient?.close()
+        lanDiscoveryClient = null
         if (::ws.isInitialized) ws.close()
         pendingScreenshot?.recycle()
         pendingScreenshot = null

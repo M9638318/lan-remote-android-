@@ -20,6 +20,7 @@ import mss
 import pyautogui
 import websockets
 import auth_token
+import lan_discovery
 import remote_features
 from PIL import Image
 
@@ -802,7 +803,7 @@ async def handle_text(session: ClientSession, raw: str) -> None:
         session.protocol_version = min(max(requested, 1), PROTOCOL_VERSION)
         monitors, selected = await loop.run_in_executor(_CAPTURE_EXECUTOR, monitor_snapshot, session)
         await session.send_json({"type": "hello_ack", "protocol_version": session.protocol_version,
-                                 "server_version": "2.3.0", "chunk_size": CHUNK_SIZE,
+                                 "server_version": "2.4.0", "chunk_size": CHUNK_SIZE,
                                  "quality": session.quality, "fps": session.fps,
                                  "monitors": monitors, "selected_monitor": session.monitor_index,
                                  "capabilities": ["absolute_touch", "relative_mouse", "gamepad", "files_sha256",
@@ -927,12 +928,18 @@ async def client_handler(websocket: Any) -> None:
         raw_auth = await asyncio.wait_for(websocket.recv(), timeout=10)
         auth_message = json.loads(raw_auth) if isinstance(raw_auth, str) else {}
         supplied_token = str(auth_message.get("token", "")) if isinstance(auth_message, dict) and auth_message.get("type") == "auth" else ""
-        if not auth_token.verify_token(supplied_token, expected_token):
-            await websocket.send(json.dumps({"type": "auth_error", "message": "Windows 连接令牌不正确，请重新输入。"}, ensure_ascii=False))
-            await websocket.close(code=1008, reason="authentication failed")
-            print(f"[安全] 拒绝未通过令牌验证的连接：{websocket.remote_address}")
+        token_valid = auth_token.verify_token(supplied_token, expected_token)
+        trusted_private_lan = (not supplied_token) and lan_discovery.is_trusted_private_peer(websocket.remote_address)
+        if not token_valid and not trusted_private_lan:
+            message = "当前网络不是 Windows 专用网络，或连接令牌无效。请切换到专用网络或使用手动令牌验证。"
+            await websocket.send(json.dumps({"type": "auth_error", "message": message}, ensure_ascii=False))
+            await websocket.close(code=1008, reason="authentication required")
+            print(f"[安全] 拒绝未验证连接：{websocket.remote_address}")
             return
-        await websocket.send(json.dumps({"type": "auth_ok", "server_version": "2.3.0"}))
+        auth_mode = "private_lan_auto" if trusted_private_lan else "token"
+        await websocket.send(json.dumps({"type": "auth_ok", "server_version": "2.4.0", "auth_mode": auth_mode}))
+        if trusted_private_lan:
+            print(f"[安全] 专用局域网自动连接：{websocket.remote_address}")
     except (asyncio.TimeoutError, json.JSONDecodeError, websockets.ConnectionClosed, TypeError) as exc:
         print(f"[安全] 连接验证超时或握手无效：{exc}")
         try:
@@ -954,7 +961,7 @@ async def client_handler(websocket: Any) -> None:
     _ACTIVE = session
     session.sender_task = asyncio.create_task(sender_loop(session), name="ws-sender")
     print(f"[连接] Android 已连接：{websocket.remote_address}")
-    await session.send_json({"type": "hello", "server": "LAN Touchpad Server", "server_version": "2.3.0",
+    await session.send_json({"type": "hello", "server": "LAN Touchpad Server", "server_version": "2.4.0",
                              "protocol_version": PROTOCOL_VERSION, "chunk_size": CHUNK_SIZE,
                              "quality": session.quality, "fps": session.fps})
     streamer = asyncio.create_task(screen_stream(session), name="screen-stream")
@@ -1058,20 +1065,26 @@ async def main() -> None:
     print("接收文件目录：", RECEIVED_DIR.resolve())
     print("[安全] Android 配对令牌（仅输入到你自己的 LAN Touchpad 客户端）：")
     print(_AUTH_TOKEN)
-    print("安全提示：连接需要本地令牌验证，但当前 WebSocket 未启用 TLS；仅在可信局域网使用，不要将 8765 端口暴露到互联网。")
+    print("[网络] UDP 8766 自动发现已启用；空令牌仅允许来自 Windows 专用网络的 RFC1918 局域网客户端。")
+    print("安全提示：专用网络免令牌意味着同一局域网设备可能控制电脑；不要在公共 Wi-Fi 或互联网暴露 8765/8766 端口。")
     print("=" * 64)
 
     async with websockets.serve(
         client_handler, HOST, PORT, max_size=16 * 1024 * 1024, max_queue=16,
         compression=None, ping_interval=20, ping_timeout=20, close_timeout=5,
     ):
+        discovery_task = asyncio.create_task(lan_discovery.broadcast_loop(stop_event, port=PORT))
         console_task = asyncio.create_task(console_loop(stop_event))
-        await stop_event.wait()
-        console_task.cancel()
         try:
-            await console_task
-        except asyncio.CancelledError:
-            pass
+            await stop_event.wait()
+        finally:
+            console_task.cancel()
+            discovery_task.cancel()
+            for task in (console_task, discovery_task):
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
 
 if __name__ == "__main__":

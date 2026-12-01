@@ -16,7 +16,7 @@ BG = "#0b1018"
 CARD = "#18212d"
 TEXT = "#f3f6fb"
 MUTED = "#a6b2c4"
-BLUE = "#3b82f6"
+BLUE = "#55D6BE"
 GREEN = "#34d399"
 AMBER = "#fbbf24"
 RED = "#fb7185"
@@ -68,12 +68,14 @@ class LanTouchpadApp:
     def __init__(self) -> None:
         self.root = tk.Tk()
         self.root.title("LAN Touchpad · Windows 控制中心")
-        self.root.geometry("940x700")
-        self.root.minsize(820, 620)
+        self.root.geometry("1120x780")
+        self.root.minsize(920, 680)
         self.root.configure(bg=BG)
         self.root.after(100, lambda: apply_windows_acrylic(self.root))
         self.process: subprocess.Popen[str] | None = None
         self.events: queue.Queue[str] = queue.Queue()
+        self.log_file_path = server.USER_DATA_DIR / "logs" / "server.log"
+        self.log_file_offset = 0
         self.running = False
         self.connected = False
         self.addresses = server.private_ipv4_addresses()
@@ -90,13 +92,13 @@ class LanTouchpadApp:
         except tk.TclError:
             pass
         style.configure("TFrame", background=BG)
-        style.configure("Card.TFrame", background=CARD, relief="flat")
+        style.configure("Card.TFrame", background="#142033", relief="flat", borderwidth=1)
         style.configure("TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 10))
-        style.configure("Title.TLabel", background=BG, foreground=TEXT, font=("Segoe UI Variable Display", 23, "bold"))
+        style.configure("Title.TLabel", background=BG, foreground=TEXT, font=("Segoe UI Variable Display", 25, "bold"))
         style.configure("Sub.TLabel", background=BG, foreground=MUTED, font=("Segoe UI", 10))
         style.configure("CardTitle.TLabel", background=CARD, foreground=TEXT, font=("Segoe UI", 11, "bold"))
         style.configure("CardText.TLabel", background=CARD, foreground=MUTED, font=("Segoe UI", 9))
-        style.configure("Accent.TButton", background=BLUE, foreground="#ffffff", font=("Segoe UI", 10, "bold"), padding=(14, 9), borderwidth=0)
+        style.configure("Accent.TButton", background=BLUE, foreground="#07131C", font=("Segoe UI", 10, "bold"), padding=(16, 10), borderwidth=0)
         style.map("Accent.TButton", background=[("active", "#2563eb"), ("disabled", "#34445c")])
         style.configure("TButton", background="#273446", foreground=TEXT, padding=(10, 7), borderwidth=0)
         style.map("TButton", background=[("active", "#34445c")])
@@ -113,57 +115,76 @@ class LanTouchpadApp:
         return frame
 
     def _build(self) -> None:
-        shell = ttk.Frame(self.root, padding=(26, 22, 26, 18))
+        shell = ttk.Frame(self.root)
         shell.pack(fill="both", expand=True)
-        header = ttk.Frame(shell)
-        header.pack(fill="x", pady=(0, 18))
-        ttk.Label(header, text="LAN Touchpad", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(header, text="Windows 远程控制 · 本地局域网控制中心", style="Sub.TLabel").pack(anchor="w", pady=(3, 0))
 
-        status = self._card(shell, "服务状态", "管理 Windows 端 WebSocket 服务")
+        # Narrow global navigation rail.
+        rail = tk.Frame(shell, bg="#080E18", width=72, highlightthickness=1, highlightbackground="#24364A")
+        rail.pack(side="left", fill="y")
+        rail.pack_propagate(False)
+        tk.Label(rail, text="LT", bg="#080E18", fg="#55D6BE", font=("Segoe UI Variable Display", 18, "bold")).pack(pady=(22, 28))
+        for glyph, label in (("⌂", "主页"), ("▣", "设备"), ("⇄", "传输"), ("⚙", "设置")):
+            item = tk.Frame(rail, bg="#101B2A", height=54, width=54, highlightthickness=1, highlightbackground="#26384B")
+            item.pack(padx=9, pady=5)
+            item.pack_propagate(False)
+            tk.Label(item, text=glyph, bg="#101B2A", fg="#D7E5F5", font=("Segoe UI Symbol", 17)).pack(pady=(4, 0))
+            tk.Label(item, text=label, bg="#101B2A", fg="#8FA4BA", font=("Segoe UI", 8)).pack()
+
+        content = ttk.Frame(shell, padding=(24, 20, 24, 18))
+        content.pack(side="left", fill="both", expand=True)
+        header = ttk.Frame(content)
+        header.pack(fill="x", pady=(0, 16))
+        title_box = ttk.Frame(header)
+        title_box.pack(side="left", fill="x", expand=True)
+        ttk.Label(title_box, text="LAN Touchpad", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(title_box, text="LOCAL CONTROL WORKSPACE  /  WINDOWS HOST", style="Sub.TLabel").pack(anchor="w", pady=(3, 0))
+
+        status = self._card(content, "主机运行状态", "自动发现仅在 Windows 网络配置为“专用网络”时广播")
         line = ttk.Frame(status, style="Card.TFrame")
         line.pack(fill="x")
-        self.dot = tk.Label(line, text="●", bg=CARD, fg=AMBER, font=("Segoe UI", 18))
-        self.dot.pack(side="left", padx=(0, 8))
+        self.dot = tk.Label(line, text="●", bg="#142033", fg=AMBER, font=("Segoe UI", 18))
+        self.dot.pack(side="left", padx=(0, 10))
         self.status_var = tk.StringVar(value="正在初始化服务…")
-        ttk.Label(line, textvariable=self.status_var, style="CardTitle.TLabel").pack(side="left")
+        ttk.Label(line, textvariable=self.status_var, style="CardTitle.TLabel").pack(side="left", fill="x", expand=True)
         self.server_btn = ttk.Button(line, text="停止服务", style="Accent.TButton", command=self.toggle_server)
         self.server_btn.pack(side="right")
 
-        network = self._card(shell, "局域网连接地址", "让 Android 手机或平板连接到同一 Wi-Fi / 局域网")
-        self.address_box = tk.Listbox(network, height=3, font=("Consolas", 10), relief="flat", bg="#202a38", fg=TEXT, activestyle="none")
+        details = ttk.Frame(content)
+        details.pack(fill="x")
+        left = self._card(details, "局域网设备", "Android 手机和平板将在同一私人网络中自动发现本机")
+        left.pack(side="left", fill="both", expand=True, padx=(0, 7))
+        self.device_var = tk.StringVar(value="等待 Android 设备连接")
+        ttk.Label(left, textvariable=self.device_var, style="CardText.TLabel", wraplength=420).pack(anchor="w", pady=(8, 0))
+        right = self._card(details, "文件工作区", "电脑接收 Android 上传的文件")
+        right.pack(side="left", fill="both", expand=True, padx=(7, 0))
+        self.receive_var = tk.StringVar(value=str(server.RECEIVED_DIR))
+        ttk.Label(right, textvariable=self.receive_var, style="CardText.TLabel", wraplength=420).pack(anchor="w", pady=(8, 8))
+        ttk.Button(right, text="打开接收目录", command=self.open_received).pack(anchor="e")
+
+        network = self._card(content, "网络与备用地址", "默认无需输入 IP；如自动发现被路由器隔离，可在 Android 长按“搜索局域网”输入地址")
+        self.address_box = tk.Listbox(network, height=1, font=("Cascadia Mono", 10), relief="flat", bg="#0B1422", fg=TEXT, activestyle="none", highlightthickness=1, highlightbackground="#2A4057")
         self.address_box.pack(fill="x", pady=(0, 8))
         self._refresh_addresses()
-        ttk.Button(network, text="复制选中的地址", command=self.copy_address).pack(anchor="e")
+        footer = ttk.Frame(network, style="Card.TFrame")
+        footer.pack(fill="x")
+        ttk.Button(footer, text="复制选中的地址", command=self.copy_address).pack(side="right")
+        ttk.Label(footer, text="TCP 8765  ·  UDP 8766  ·  Private / LocalSubnet", style="CardText.TLabel").pack(side="left")
 
-        details = ttk.Frame(shell)
-        details.pack(fill="x")
-        left = self._card(details, "设备连接", "当前最多支持一个 Android 控制端")
-        left.pack(side="left", fill="both", expand=True, padx=(0, 6))
-        self.device_var = tk.StringVar(value="尚无设备连接")
-        ttk.Label(left, textvariable=self.device_var, style="CardText.TLabel").pack(anchor="w", pady=(8, 0))
-        right = self._card(details, "文件接收目录", "Android 上传到电脑的文件保存位置")
-        right.pack(side="left", fill="both", expand=True, padx=(6, 0))
-        self.receive_var = tk.StringVar(value=str(server.RECEIVED_DIR))
-        ttk.Label(right, textvariable=self.receive_var, style="CardText.TLabel", wraplength=360).pack(anchor="w", pady=(8, 8))
-        ttk.Button(right, text="打开接收文件夹", command=self.open_received).pack(anchor="e")
-
-        log_card = self._card(shell, "运行日志", "实时显示服务启动、设备连接和错误信息")
+        log_card = self._card(content, "运行日志", "服务启动、局域网发现、连接握手与异常都会写入日志文件")
         log_frame = ttk.Frame(log_card, style="Card.TFrame")
         log_frame.pack(fill="both", expand=True, pady=(8, 0))
-        self.log = tk.Text(log_frame, height=10, wrap="word", bg="#0b111b", fg="#e5e7eb", insertbackground="white", relief="flat", font=("Consolas", 9), state="disabled")
+        self.log = tk.Text(log_frame, height=12, wrap="word", bg="#080F1A", fg="#DDE8F5", insertbackground="white", relief="flat", font=("Cascadia Mono", 9), state="disabled", padx=10, pady=8)
         scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.log.yview)
         self.log.configure(yscrollcommand=scroll.set)
         self.log.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
-        actions = ttk.Frame(shell)
-        actions.pack(fill="x", pady=(2, 0))
-        ttk.Button(actions, text="发送电脑文件到 Android", command=self.send_file).pack(side="left")
+
+        actions = ttk.Frame(content)
+        actions.pack(fill="x", pady=(3, 0))
+        ttk.Button(actions, text="发送文件到 Android", command=self.send_file, style="Accent.TButton").pack(side="left")
         ttk.Button(actions, text="刷新网络地址", command=self.refresh_addresses).pack(side="left", padx=8)
         self.autostart_var = tk.BooleanVar(value=self._autostart_enabled())
         ttk.Checkbutton(actions, text="登录 Windows 时自动启动", variable=self.autostart_var, command=self.toggle_autostart).pack(side="left", padx=8)
-        ttk.Label(actions, text="端口：8765  ·  仅建议在可信专用网络使用", style="Sub.TLabel").pack(side="right")
-
     def _refresh_addresses(self) -> None:
         self.address_box.delete(0, tk.END)
         self.addresses = server.private_ipv4_addresses()
@@ -196,6 +217,9 @@ class LanTouchpadApp:
         if self.process and self.process.poll() is None:
             return
         try:
+            self.log_file_path.parent.mkdir(parents=True, exist_ok=True)
+            self.log_file_path.write_text("", encoding="utf-8")
+            self.log_file_offset = 0
             env = os.environ.copy()
             env["PYTHONIOENCODING"] = "utf-8"
             env["PYTHONUNBUFFERED"] = "1"
@@ -301,7 +325,22 @@ class LanTouchpadApp:
         except Exception as exc:
             messagebox.showerror("LAN Touchpad", f"无法打开文件夹：\n{exc}")
 
+    def _read_log_file(self) -> None:
+        try:
+            if not self.log_file_path.is_file():
+                return
+            with self.log_file_path.open("r", encoding="utf-8", errors="replace") as stream:
+                stream.seek(self.log_file_offset)
+                chunk = stream.read()
+                self.log_file_offset = stream.tell()
+            for line in chunk.splitlines():
+                if line.strip():
+                    self.events.put(line.rstrip())
+        except OSError as exc:
+            self.events.put(f"[日志] 读取服务日志失败：{exc}")
+
     def _poll(self) -> None:
+        self._read_log_file()
         try:
             while True:
                 line = self.events.get_nowait()
@@ -349,8 +388,24 @@ class LanTouchpadApp:
         self.root.mainloop()
 
 
+def configure_worker_logging() -> None:
+    """Write worker output to a persistent file; windowed PyInstaller builds have no console."""
+    path = server.USER_DATA_DIR / "logs" / "server.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = path.open("a", encoding="utf-8", buffering=1)
+    sys.stdout = stream
+    sys.stderr = stream
+    if sys.stdin is None:
+        try:
+            sys.stdin = os.fdopen(0, "r", encoding="utf-8", errors="replace", closefd=False)
+        except OSError:
+            import io
+            sys.stdin = io.StringIO()
+
+
 if __name__ == "__main__":
     if "--worker" in sys.argv:
+        configure_worker_logging()
         import asyncio
         try:
             asyncio.run(server.main())

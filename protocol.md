@@ -191,3 +191,12 @@ WebSocket 自身也启用 ping/pong。无效 JSON、超长控制消息、未知�
 Windows 回复 `remote_setting_ack`，字段包括 `key`、`enabled`、`supported` 和 `message`。当前 Windows 端实际支持：远程结束后锁屏、被控端静音/恢复原音量，以及尽力关闭/恢复物理显示器。音量功能需要安装 `pycaw`；缺少依赖时会明确返回不支持。自动解锁、指纹凭据保护、按键映射编辑器、平板多点触控扩展和虚拟显示器尚未启用，客户端应显示为不可用而不能假报成功。剪贴板由用户打开安全面板开关后手动触发：`clipboard_set` 将 Android 文字写入 Windows 剪贴板并回复 `clipboard_set_ack`；`clipboard_get` 将 Windows 纯文本以 `clipboard_text` 返回，不在后台静默轮询。
 
 `bitrate_mbps` 是 2–30 Mbps 的目标码率提示。JPEG 帧按目标码率分配近似单帧大小并调整压缩质量；由于 JPEG 帧大小随内容变化，该机制是尽力控制，不是严格恒定码率（CBR）。90/144 FPS 也是请求上限，实际帧率以 `screen_stats.fps_actual` 为准。
+
+
+## 6. LAN discovery and private-network handshake (2.4.0)
+
+- Windows periodically broadcasts a UTF-8 JSON datagram to IPv4 broadcast address `255.255.255.255:8766`. The packet type is `lan_touchpad_discovery` and includes the machine name, TCP port `8765`, protocol version, and server version.
+- Android listens on UDP 8766, reads the datagram source IPv4 address, and connects to `ws://<source-ip>:8765`. The source address is used instead of trusting an address embedded in the packet.
+- The WebSocket client sends `{"type":"auth","token":""}` for the zero-prompt path. Windows permits this only when the peer is RFC1918 IPv4 and the local adapter associated with the route to that peer has Windows `NetworkCategory=Private`.
+- Public network profiles reject empty-token authentication. A manually supplied token remains available as a fallback, but the application is intended for trusted LAN use only.
+- The installer limits inbound TCP 8765 and UDP 8766 firewall rules to the Private profile and `LocalSubnet`; no router port forwarding is required or recommended.

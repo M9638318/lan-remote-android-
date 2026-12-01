@@ -116,3 +116,15 @@ Windows 端提供独立图形化控制中心和标准安装程序。GitHub Actio
 ## Android 2.2.0 interface update
 
 This release focuses on Android only. It adds remote-screen fullscreen mode and drag-to-select (snipping-style) PNG screenshots. The Windows server and Windows GUI/installer sources are intentionally unchanged. Build the Android APK from the `android/` Gradle project.
+
+
+## LAN Touchpad 2.4.0 — Modern LAN workspace
+
+- Android and Windows use a unified dark glass visual language with teal accents and a compact navigation rail.
+- Android discovers Windows hosts over UDP broadcast on port 8766 and connects over WebSocket TCP 8765. A single discovered computer connects automatically; multiple computers are listed for selection. Long-press the search button to enter a manual address.
+- Passwordless connection is accepted only when the incoming IPv4 peer is on an RFC1918 subnet whose matching Windows network profile is **Private**. Public profiles do not receive automatic discovery broadcasts and reject empty-token handshakes.
+- The installer adds inbound TCP 8765 and UDP 8766 firewall rules restricted to the Windows Private profile and LocalSubnet. The app does not configure router port forwarding.
+- Android increases dense control-row height when system font scale is increased, allows button labels to wrap, and adjusts the landscape side panel for the available screen width.
+- Windows worker logs are written to `%LOCALAPPDATA%\LAN Touchpad\logs\server.log` and mirrored in the GUI, including in windowed PyInstaller builds.
+
+**Security note:** an unverified device on the same trusted LAN can control the host. Do not use passwordless mode on public, guest, hotel, campus, or otherwise untrusted Wi-Fi.

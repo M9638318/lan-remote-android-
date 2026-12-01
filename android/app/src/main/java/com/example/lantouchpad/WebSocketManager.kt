@@ -111,14 +111,10 @@ class WebSocketManager(private val listener: Listener) : Closeable {
                 connected = false
                 reconnectAttempt = 0
                 negotiatedProtocol = 1
-                val token = desiredToken.orEmpty()
-                if (token.isBlank()) {
-                    autoReconnect = false
-                    webSocket.close(1008, "missing token")
-                    listener.onConnectionChanged(false, "缺少 Windows 连接令牌")
-                    return
-                }
-                webSocket.send(JSONObject().put("type", "auth").put("token", token).toString())
+                val token = desiredToken.orEmpty().trim()
+                val authMessage = JSONObject().put("type", "auth")
+                if (token.isNotBlank()) authMessage.put("token", token)
+                webSocket.send(authMessage.toString())
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -137,7 +133,7 @@ class WebSocketManager(private val listener: Listener) : Closeable {
                                 .put("protocol_version", PROTOCOL_VERSION)
                                 .put("capabilities", org.json.JSONArray(listOf("absolute_touch", "relative_mouse", "gamepad", "files_sha256", "clipboard_manual")))
                                 .toString())
-                            listener.onConnectionChanged(true, "连接令牌验证通过，正在协商协议")
+                            listener.onConnectionChanged(true, "局域网握手通过，正在协商协议")
                         }
                         "auth_error" -> {
                             connected = false

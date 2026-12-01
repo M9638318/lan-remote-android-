@@ -1,6 +1,6 @@
 #define MyAppName "LAN Touchpad"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.3.0"
+  #define MyAppVersion "2.4.0"
 #endif
 #define MyAppPublisher "LAN Touchpad"
 #define MyAppExeName "LAN-Touchpad.exe"
@@ -32,6 +32,7 @@ Name: "autostart"; Description: "登录 Windows 时自动启动 LAN Touchpad"; G
 [Files]
 Source: "dist\LAN-Touchpad.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README_INSTALL.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "configure_firewall.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\LAN Touchpad"; Filename: "{app}\{#MyAppExeName}"
@@ -41,7 +42,11 @@ Name: "{autodesktop}\LAN Touchpad"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "LAN Touchpad"; ValueData: """{app}\{#MyAppExeName}"""; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\configure_firewall.ps1"""; Flags: runhidden; StatusMsg: "正在配置专用局域网防火墙规则..."
 Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 LAN Touchpad"; Flags: postinstall nowait skipifsilent
 
 [UninstallDelete]
 ; Deliberately do not delete %LOCALAPPDATA%\LAN Touchpad: received files and settings survive uninstall.
+
+[UninstallRun]
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\configure_firewall.ps1"" -Remove"; Flags: runhidden

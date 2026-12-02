@@ -15,11 +15,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.text.InputType
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.text.InputType
 import android.widget.FrameLayout
-import android.widget.EditText
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -53,16 +49,10 @@ class RemoteControlChrome(
     private val imeBar = LinearLayout(activity)
     private val imeInput = EditText(activity)
     private val imeSendButton = TextView(activity)
-    private val chromeHandle = TextView(activity)
-    private val imeBar = LinearLayout(activity)
-    private val imeInput = EditText(activity)
-    private val imeSendButton = TextView(activity)
     private var keyboardPanelView: View? = null
     private var gamepadPanelView: View? = null
     private var keyboardVisible = false
     private var gamepadMode = false
-    private var chromeExpanded = false
-    private var systemImeRequested = false
     private var chromeExpanded = false
     private var systemImeRequested = false
 
@@ -414,14 +404,6 @@ class RemoteControlChrome(
             rightMargin = dp(82)
             bottomMargin = dp(8)
         }
-        chromeHandle.layoutParams = FrameLayout.LayoutParams(dp(48), dp(28), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(5)
-        }
-        imeBar.layoutParams = FrameLayout.LayoutParams(-1, dp(48), Gravity.BOTTOM).apply {
-            leftMargin = dp(10)
-            rightMargin = dp(82)
-            bottomMargin = dp(8)
-        }
         val padWidth = if (screenDp >= 600) 250 else 214
         floatingMousePad.layoutParams = FrameLayout.LayoutParams(dp(padWidth), dp(116), Gravity.START or Gravity.BOTTOM).apply {
             marginStart = dp(12)
@@ -673,13 +655,6 @@ class RemoteControlChrome(
             toast(if (value == "system") "键盘将调用手机当前默认输入法" else "键盘将使用 LAN Touchpad 功能键盘")
             buildOperationPanel()
         }
-        section("键盘输入方式")
-        segmented(listOf("手机系统输入法" to "system", "软件虚拟键盘" to "virtual"),
-            prefs.getString("remote_keyboard_mode", "system") ?: "system") { value ->
-            prefs.edit().putString("remote_keyboard_mode", value).apply()
-            toast(if (value == "system") "键盘将调用手机当前默认输入法" else "键盘将使用 LAN Touchpad 功能键盘")
-            buildOperationPanel()
-        }
         toggle("启用按键映射", null, "key_mapping", false, "⌘", supported = false)
         segmented(listOf("屏幕触控" to "direct", "鼠标指针" to "relative"),
             prefs.getString("input_mode", "direct") ?: "direct") { value ->
@@ -818,9 +793,6 @@ class RemoteControlChrome(
         }
         actionCard("游戏手柄", "打开虚拟摇杆与 ABXY 控制面板", "✣") {
             dispatch("gamepad", null, null)
-        }
-        actionCard("切换全屏", "在沉浸式远程画面与普通布局之间切换", "⛶") {
-            dispatch("fullscreen", null, null)
         }
         actionCard("切换全屏", "在沉浸式远程画面与普通布局之间切换", "⛶") {
             dispatch("fullscreen", null, null)

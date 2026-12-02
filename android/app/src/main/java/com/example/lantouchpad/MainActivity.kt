@@ -80,7 +80,6 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     private var currentScaleMode = ScreenView.ScaleMode.FIT
     private var isRemoteFullscreen = false
     private var suppressScreenSpinnerEvents = false
-    private var suppressScreenSpinnerEvents = false
     private var inputMode = InputMode.RELATIVE
     private var directTouchDown = false
     private var directScrollMode = false
@@ -183,7 +182,6 @@ class MainActivity : Activity(), WebSocketManager.Listener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (suppressScreenSpinnerEvents) return
-                if (suppressScreenSpinnerEvents) return
                 qualityValue = qualityValues.getOrElse(position) { "hd8" }
                 sendScreenSettings()
             }
@@ -195,7 +193,6 @@ class MainActivity : Activity(), WebSocketManager.Listener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (suppressScreenSpinnerEvents) return
-                if (suppressScreenSpinnerEvents) return
                 fpsValue = fpsValues.getOrElse(position) { 30 }
                 sendScreenSettings()
             }
@@ -204,7 +201,6 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         spMonitor.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (suppressScreenSpinnerEvents) return
                 if (suppressScreenSpinnerEvents) return
                 monitorValue = monitorIndices.getOrElse(position) { 1 }
                 sendScreenSettings()

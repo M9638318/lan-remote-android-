@@ -40,6 +40,25 @@ class WindowsPackagingTests(unittest.TestCase):
         self.assertIn('os.environ["LOCALAPPDATA"]', source)
         self.assertIn('"LAN Touchpad"', source)
 
+    def test_window_close_hides_to_tray_without_stopping_worker(self):
+        gui = (WINDOWS / "gui.py").read_text(encoding="utf-8")
+        close_body = gui.split("    def close(self) -> None:", 1)[1].split("    def exit_app(self) -> None:", 1)[0]
+        self.assertIn("self.root.withdraw()", close_body)
+        self.assertNotIn('_send_command("quit")', close_body)
+        self.assertIn('self.events.put("__TRAY_OPEN__")', gui)
+        self.assertIn('self.events.put("__APP_EXIT__")', gui)
+
+    def test_autostart_uses_hidden_background_mode_and_packages_tray(self):
+        gui = (WINDOWS / "gui.py").read_text(encoding="utf-8")
+        self.assertIn('start_hidden="--background" in sys.argv[1:]', gui)
+        self.assertIn(' --background', gui)
+        requirements = (WINDOWS / "requirements.txt").read_text(encoding="utf-8")
+        self.assertIn("pystray==0.19.5", requirements)
+        build = (WINDOWS / "build_exe.bat").read_text(encoding="utf-8")
+        self.assertIn("--collect-all pystray", build)
+        installer = (WINDOWS / "installer.iss").read_text(encoding="utf-8")
+        self.assertIn('--background"; Tasks: autostart', installer)
+
     def test_source_mode_received_directory_is_next_to_server(self):
         import importlib.util
         import sys

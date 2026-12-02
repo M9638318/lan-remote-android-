@@ -65,7 +65,7 @@ def worker_command() -> list[str]:
 
 
 class LanTouchpadApp:
-    def __init__(self) -> None:
+    def __init__(self, start_hidden: bool = False) -> None:
         self.root = tk.Tk()
         self.root.title("LAN Touchpad · Windows 控制中心")
         self.root.geometry("1120x780")
@@ -74,6 +74,9 @@ class LanTouchpadApp:
         self.root.after(100, lambda: apply_windows_acrylic(self.root))
         self.process: subprocess.Popen[str] | None = None
         self.events: queue.Queue[str] = queue.Queue()
+        self.tray_icon = None
+        self.tray_available = False
+        self._shutting_down = False
         self.log_file_path = server.USER_DATA_DIR / "logs" / "server.log"
         self.log_file_offset = 0
         self.running = False
@@ -82,6 +85,11 @@ class LanTouchpadApp:
         self._style()
         self._build()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.tray_available = self._start_tray_icon()
+        if start_hidden and self.tray_available:
+            self.root.withdraw()
+        elif start_hidden:
+            self._append_log("[托盘] 托盘初始化失败，已显示主窗口，避免后台启动后无法操作。")
         self.root.after(120, self._poll)
         self.root.after(350, self.start_server)
 
@@ -433,9 +441,14 @@ class LanTouchpadApp:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
                 if self.autostart_var.get():
                     if getattr(sys, "frozen", False):
-                        command = f'"{sys.executable}"'
+                        command = f'"{sys.executable}" --background'
                     else:
-                        command = f'"{sys.executable}" "{Path(__file__).resolve()}"'
+                        python_exe = Path(sys.executable)
+                        if python_exe.name.lower() == "python.exe":
+                            pythonw = python_exe.with_name("pythonw.exe")
+                            if pythonw.is_file():
+                                python_exe = pythonw
+                        command = f'"{python_exe}" "{Path(__file__).resolve()}" --background'
                     winreg.SetValueEx(key, "LAN Touchpad", 0, winreg.REG_SZ, command)
                     self._append_log("[设置] 已启用登录 Windows 自动启动")
                 else:
@@ -474,6 +487,12 @@ class LanTouchpadApp:
         try:
             while True:
                 line = self.events.get_nowait()
+                if line == "__TRAY_OPEN__":
+                    self.show_window()
+                    continue
+                if line == "__APP_EXIT__":
+                    self.exit_app()
+                    return
                 if line == "__PROCESS_EXITED__":
                     self.running = False
                     self.connected = False
@@ -505,13 +524,85 @@ class LanTouchpadApp:
         if self.root.winfo_exists():
             self.root.after(120, self._poll)
 
+    def _start_tray_icon(self) -> bool:
+        """Create a Windows notification-area icon; Tk remains on the main thread."""
+        try:
+            import pystray
+            from PIL import Image, ImageDraw
+
+            image = Image.new("RGBA", (64, 64), (9, 16, 27, 255))
+            draw = ImageDraw.Draw(image)
+            draw.rounded_rectangle((4, 4, 60, 60), radius=13, fill=(85, 214, 190, 255))
+            draw.text((13, 20), "LT", fill=(7, 19, 28, 255))
+            menu = pystray.Menu(
+                pystray.MenuItem("打开控制中心", self._tray_open, default=True),
+                pystray.MenuItem("退出并停止服务", self._tray_exit),
+            )
+            self.tray_icon = pystray.Icon(
+                "lan_touchpad", image, "LAN Touchpad · 后台运行中", menu=menu
+            )
+            # Windows supports the pystray message loop on a dedicated thread.
+            self._tray_thread = threading.Thread(
+                target=self.tray_icon.run, name="LAN-Touchpad-Tray", daemon=True
+            )
+            self._tray_thread.start()
+            return True
+        except Exception as exc:
+            self.tray_icon = None
+            self._append_log(f"[托盘] 初始化失败：{exc}")
+            return False
+
+    def _tray_open(self, icon, item) -> None:
+        self.events.put("__TRAY_OPEN__")
+
+    def _tray_exit(self, icon, item) -> None:
+        self.events.put("__APP_EXIT__")
+
+    def show_window(self) -> None:
+        if self._shutting_down:
+            return
+        self.root.deiconify()
+        self.root.lift()
+        try:
+            self.root.focus_force()
+        except tk.TclError:
+            pass
+
     def close(self) -> None:
+        """Hide the window; do not stop the background server worker."""
+        if self.tray_available and self.tray_icon is not None:
+            self.root.withdraw()
+            self._append_log("[托盘] 控制中心已隐藏，后台服务继续运行。可从系统托盘重新打开。")
+            return
+        # If tray support is unavailable, minimize rather than terminating service.
+        self.root.iconify()
+        messagebox.showwarning(
+            "LAN Touchpad",
+            "系统托盘组件不可用，窗口已最小化到任务栏。后台服务不会因此停止。\n"
+            "请重新安装包含托盘组件的完整版本。",
+            parent=self.root,
+        )
+
+    def exit_app(self) -> None:
+        """Explicit exit action: stop the worker and remove the tray icon."""
+        if self._shutting_down:
+            return
+        self._shutting_down = True
         if self.process and self.process.poll() is None:
             self._send_command("quit")
             try:
-                self.process.wait(timeout=2.5)
+                self.process.wait(timeout=4.0)
             except subprocess.TimeoutExpired:
                 self.process.terminate()
+                try:
+                    self.process.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+        if self.tray_icon is not None:
+            try:
+                self.tray_icon.stop()
+            except Exception:
+                pass
         self.root.destroy()
 
     def run(self) -> None:
@@ -542,4 +633,4 @@ if __name__ == "__main__":
         except KeyboardInterrupt:
             pass
     else:
-        LanTouchpadApp().run()
+        LanTouchpadApp(start_hidden="--background" in sys.argv[1:]).run()

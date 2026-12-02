@@ -49,6 +49,7 @@ if not exist "%~dp0build\work" mkdir "%~dp0build\work"
   --distpath "%~dp0dist" --workpath "%~dp0build\work" --specpath "%~dp0build\spec" ^
   --collect-all mss --collect-all pyautogui --collect-all pyscreeze ^
   --collect-all PIL --collect-all vgamepad --collect-all pycaw --collect-all comtypes ^
+  --collect-all pystray ^
   --hidden-import server --hidden-import auth_token --hidden-import remote_features --hidden-import pycaw.pycaw --hidden-import tkinter.filedialog ^
   "%~dp0gui.py"
 if errorlevel 1 goto :failed

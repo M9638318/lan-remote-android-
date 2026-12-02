@@ -7,3 +7,6 @@ websockets==16.1
 # Optional host-audio mute/restore support.
 pycaw>=20240210
 comtypes>=1.5.0
+
+# Windows notification-area icon for background mode.
+pystray==0.19.5

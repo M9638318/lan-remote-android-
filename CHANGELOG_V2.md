@@ -1,6 +1,6 @@
-# Changelog — 2.5.0
+# Changelog — 2.5.1
 
-## 2.5.0 (development snapshot)
+## 2.5.1 (development snapshot)
 - Add a collapsible top-center remote toolbar handle; the legacy floating XML menu and quick controls stay hidden during active remote sessions, including orientation rebinds.
 - Add Android system IME input mode with a visible text/send bar, while retaining the in-app function-key keyboard as an option.
 - Synchronize quality, FPS, bitrate, and monitor settings across the main controls and remote display panel using server acknowledgements.
@@ -63,3 +63,12 @@
 - 新增 Inno Setup 安装程序，支持默认 Program Files 安装、桌面/开始菜单快捷方式、登录自动启动和安装后启动。
 - 用户接收文件改存放在 `%LOCALAPPDATA%\LAN Touchpad\received`，避免写入 Program Files，并在卸载时保留。
 - GitHub Actions 增加 Windows GUI EXE 与安装包构建。
+
+
+## 2.5.1 — 整屏触控板与鼠标反馈
+- 移除远控画面左下角的独立小触控板；相对指针模式改为整个远程屏幕接收触控板手势。
+- 保留单指移动、轻点左键、长按拖动、双指滚动/右键、三指中键手势。
+- Windows 返回实际鼠标位置，Android 在远程画面上绘制指针标记。
+- 在输入通道异常和 PyAutoGUI 安全保护触发时向手机显示明确提示。
+- 在隐藏触控面、断开和切换多指手势时释放拖拽按键，减少鼠标按键卡住。
+- 清理 2.5.0 源码快照中重复的 Kotlin 字段/导入和重复操作面板代码。

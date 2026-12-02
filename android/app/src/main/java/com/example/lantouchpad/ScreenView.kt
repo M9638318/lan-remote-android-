@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
@@ -22,6 +23,11 @@ class ScreenView @JvmOverloads constructor(
     enum class ScaleMode { FIT, FILL, STRETCH }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val cursorFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
+    private val cursorStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK; style = Paint.Style.STROKE; strokeWidth = 2.2f * resources.displayMetrics.density
+    }
+    @Volatile private var remoteCursor: Pair<Float, Float>? = null
     @Volatile private var decoder: ExecutorService = newDecoder()
     private val latestBytes = AtomicReference<ByteArray?>(null)
     private val latestBitmap = AtomicReference<Bitmap?>(null)
@@ -40,6 +46,17 @@ class ScreenView @JvmOverloads constructor(
     fun setScaleMode(mode: ScaleMode) {
         scaleMode = mode
         invalidate()
+    }
+
+    /** Receives the authoritative Windows cursor location, normalized to the selected monitor. */
+    fun setRemoteCursor(x: Float, y: Float) {
+        remoteCursor = x.coerceIn(0f, 1f) to y.coerceIn(0f, 1f)
+        postInvalidateOnAnimation()
+    }
+
+    fun clearRemoteCursor() {
+        remoteCursor = null
+        postInvalidateOnAnimation()
     }
 
     fun cycleScaleMode() {
@@ -155,7 +172,25 @@ class ScreenView @JvmOverloads constructor(
         super.onDraw(canvas)
         val frame = bitmap ?: return
         if (!frame.isRecycled && width > 0 && height > 0) {
-            canvas.drawBitmap(frame, null, imageRect(frame), paint)
+            val rect = imageRect(frame)
+            canvas.drawBitmap(frame, null, rect, paint)
+            remoteCursor?.let { (nx, ny) ->
+                val x = rect.left + nx * rect.width()
+                val y = rect.top + ny * rect.height()
+                val d = resources.displayMetrics.density
+                val path = Path().apply {
+                    moveTo(x, y)
+                    lineTo(x + 1f * d, y + 19f * d)
+                    lineTo(x + 6f * d, y + 14f * d)
+                    lineTo(x + 10f * d, y + 23f * d)
+                    lineTo(x + 14f * d, y + 21f * d)
+                    lineTo(x + 10f * d, y + 12f * d)
+                    lineTo(x + 18f * d, y + 12f * d)
+                    close()
+                }
+                canvas.drawPath(path, cursorStroke)
+                canvas.drawPath(path, cursorFill)
+            }
         }
     }
 

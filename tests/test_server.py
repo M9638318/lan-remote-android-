@@ -23,6 +23,8 @@ PY_AUTOGUI_EVENTS = []
 pyautogui = types.ModuleType("pyautogui")
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0
+pyautogui.FailSafeException = type("FailSafeException", (Exception,), {})
+pyautogui.position = lambda: types.SimpleNamespace(x=1, y=1)
 for _name in ("keyDown", "keyUp", "mouseDown", "mouseUp", "moveRel", "moveTo", "click", "scroll", "doubleClick", "press", "hotkey"):
     setattr(pyautogui, _name, lambda *args, _n=_name, **kwargs: PY_AUTOGUI_EVENTS.append((_n, args, kwargs)))
 
@@ -100,6 +102,17 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(name == "keyUp" and args == ("ctrl",) for name, args, _ in released))
         self.assertTrue(any(name == "keyUp" and args == ("a",) for name, args, _ in released))
         self.assertTrue(any(name == "mouseUp" and kwargs.get("button") == "left" for name, _, kwargs in released))
+
+    def test_cursor_position_is_normalized_to_selected_monitor(self):
+        original = server.pyautogui.position
+        self.session.monitor_rect = {"left": 100, "top": 200, "width": 101, "height": 51}
+        server.pyautogui.position = lambda: types.SimpleNamespace(x=150, y=225)
+        try:
+            cursor = server.cursor_position_normalized(self.session)
+            self.assertAlmostEqual(cursor["x"], 0.5)
+            self.assertAlmostEqual(cursor["y"], 0.5)
+        finally:
+            server.pyautogui.position = original
 
     def test_monitor_enumeration_and_jpeg_capture(self):
         monitors, selected = server.monitor_snapshot(self.session)
@@ -232,6 +245,20 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await self.session.close_files()
                 server.RECEIVED_DIR = old_dir
+
+    async def test_mouse_failsafe_is_reported_to_android(self):
+        original = server.do_mouse_with_cursor
+        def fail_safe(_session, _data):
+            raise server.pyautogui.FailSafeException("failsafe")
+        server.do_mouse_with_cursor = fail_safe
+        try:
+            await server.handle_text(self.session, json.dumps({"type": "mouse", "action": "move", "dx": 5, "dy": 5}))
+            messages = [json.loads(item[2]) for item in list(self.session.send_queue._queue)
+                        if isinstance(item[2], str)]
+            error = next(item for item in messages if item.get("type") == "input_error")
+            self.assertIn("安全保护", error.get("message", ""))
+        finally:
+            server.do_mouse_with_cursor = original
 
     async def test_clipboard_get_returns_plain_text_response(self):
         original = server.get_windows_clipboard_text

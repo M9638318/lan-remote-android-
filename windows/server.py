@@ -296,6 +296,8 @@ class ClientSession:
     metrics_frames: int = 0
     metrics_bytes: int = 0
     last_resolution: tuple[int, int] = (0, 0)
+    last_cursor_push: float = 0.0
+    last_input_error_push: float = 0.0
     monitor_rect: dict[str, int] = field(default_factory=lambda: {"left": 0, "top": 0, "width": 1, "height": 1})
     closed: bool = False
 
@@ -470,6 +472,23 @@ async def screen_stream(session: ClientSession) -> None:
         remaining = interval - (time.monotonic() - started)
         if remaining > 0:
             await asyncio.sleep(remaining)
+
+
+def cursor_position_normalized(session: ClientSession) -> dict[str, float]:
+    """Return the actual Windows pointer position normalized to the selected monitor."""
+    point = pyautogui.position()
+    rect = session.monitor_rect
+    width = max(1, int(rect.get("width", 1)))
+    height = max(1, int(rect.get("height", 1)))
+    nx = (float(point.x) - int(rect.get("left", 0))) / max(1, width - 1)
+    ny = (float(point.y) - int(rect.get("top", 0))) / max(1, height - 1)
+    return {"x": max(0.0, min(1.0, nx)), "y": max(0.0, min(1.0, ny))}
+
+
+def do_mouse_with_cursor(session: ClientSession, data: dict[str, Any]) -> dict[str, float]:
+    """Serialize input execution and return the authoritative pointer location."""
+    do_mouse(session, data)
+    return cursor_position_normalized(session)
 
 
 def do_mouse(session: ClientSession, data: dict[str, Any]) -> None:
@@ -788,6 +807,15 @@ async def send_file_to_client(session: ClientSession, path: Path) -> None:
         session.outgoing.pop(file_id, None)
 
 
+async def report_input_error(session: ClientSession, message: str) -> None:
+    """Rate-limit input errors so a held touch does not flood the Android toast UI."""
+    now = time.monotonic()
+    if now - session.last_input_error_push < 1.5:
+        return
+    session.last_input_error_push = now
+    await session.send_json({"type": "input_error", "message": message}, priority=0)
+
+
 async def handle_text(session: ClientSession, raw: str) -> None:
     if len(raw) > 64 * 1024:
         await session.send_json({"type": "error", "message": "控制消息超过 64 KiB 限制"})
@@ -807,7 +835,7 @@ async def handle_text(session: ClientSession, raw: str) -> None:
         session.protocol_version = min(max(requested, 1), PROTOCOL_VERSION)
         monitors, selected = await loop.run_in_executor(_CAPTURE_EXECUTOR, monitor_snapshot, session)
         await session.send_json({"type": "hello_ack", "protocol_version": session.protocol_version,
-                                 "server_version": "2.5.0", "chunk_size": CHUNK_SIZE,
+                                 "server_version": "2.5.1", "chunk_size": CHUNK_SIZE,
                                  "quality": session.quality, "fps": session.fps,
                                  "monitors": monitors, "selected_monitor": session.monitor_index,
                                  "capabilities": ["absolute_touch", "relative_mouse", "gamepad", "files_sha256",
@@ -839,6 +867,8 @@ async def handle_text(session: ClientSession, raw: str) -> None:
                                  "bitrate_mbps": session.target_bitrate_mbps, "monitor": monitor})
         try:
             await session.send_json({"type": "monitors", "items": monitors, "selected": monitor})
+            cursor = await loop.run_in_executor(_INPUT_EXECUTOR, cursor_position_normalized, session)
+            await session.send_json({"type": "cursor_pos", **cursor}, priority=1)
         except Exception:
             pass
     elif kind == "remote_setting":
@@ -851,19 +881,31 @@ async def handle_text(session: ClientSession, raw: str) -> None:
         await session.send_json(result)
     elif kind == "mouse":
         try:
-            await loop.run_in_executor(_INPUT_EXECUTOR, do_mouse, session, data)
+            cursor = await loop.run_in_executor(_INPUT_EXECUTOR, do_mouse_with_cursor, session, data)
+            now = time.monotonic()
+            action = str(data.get("action", ""))
+            # 25-30 Hz cursor feedback is enough for a visible pointer and avoids
+            # flooding the websocket when touch events arrive at 60-120 Hz.
+            if action != "move" or now - session.last_cursor_push >= 0.035:
+                session.last_cursor_push = now
+                await session.send_json({"type": "cursor_pos", **cursor}, priority=1)
+        except pyautogui.FailSafeException:
+            await report_input_error(session, "Windows 鼠标安全保护已触发（指针位于屏幕左上角附近）。请先在电脑本机移动鼠标离开角落，再继续远控。")
         except Exception as exc:
             print(f"[鼠标] {exc}")
+            await report_input_error(session, f"鼠标控制失败：{exc}")
     elif kind == "key":
         try:
             await loop.run_in_executor(_INPUT_EXECUTOR, do_key, session, data)
         except Exception as exc:
             print(f"[键盘] {exc}")
+            await report_input_error(session, f"键盘控制失败：{exc}")
     elif kind == "gamepad":
         try:
             await loop.run_in_executor(_INPUT_EXECUTOR, do_gamepad, session, data)
         except Exception as exc:
             print(f"[手柄] {exc}")
+            await report_input_error(session, f"手柄控制失败：{exc}")
     elif kind == "state_reset":
         await loop.run_in_executor(_INPUT_EXECUTOR, release_all_inputs, session)
         await session.send_json({"type": "state_reset_ack"})
@@ -941,7 +983,7 @@ async def client_handler(websocket: Any) -> None:
             print(f"[安全] 拒绝未验证连接：{websocket.remote_address}")
             return
         auth_mode = "private_lan_auto" if trusted_private_lan else "token"
-        await websocket.send(json.dumps({"type": "auth_ok", "server_version": "2.5.0", "auth_mode": auth_mode}))
+        await websocket.send(json.dumps({"type": "auth_ok", "server_version": "2.5.1", "auth_mode": auth_mode}))
         if trusted_private_lan:
             print(f"[安全] 专用局域网自动连接：{websocket.remote_address}")
     except (asyncio.TimeoutError, json.JSONDecodeError, websockets.ConnectionClosed, TypeError) as exc:
@@ -965,7 +1007,7 @@ async def client_handler(websocket: Any) -> None:
     _ACTIVE = session
     session.sender_task = asyncio.create_task(sender_loop(session), name="ws-sender")
     print(f"[连接] Android 已连接：{websocket.remote_address}")
-    await session.send_json({"type": "hello", "server": "LAN Touchpad Server", "server_version": "2.5.0",
+    await session.send_json({"type": "hello", "server": "LAN Touchpad Server", "server_version": "2.5.1",
                              "protocol_version": PROTOCOL_VERSION, "chunk_size": CHUNK_SIZE,
                              "quality": session.quality, "fps": session.fps})
     streamer = asyncio.create_task(screen_stream(session), name="screen-stream")

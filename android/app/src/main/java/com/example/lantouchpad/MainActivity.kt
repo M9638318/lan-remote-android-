@@ -80,6 +80,7 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     private var currentScaleMode = ScreenView.ScaleMode.FIT
     private var isRemoteFullscreen = false
     private var suppressScreenSpinnerEvents = false
+    private var lastInputSendWarningAt = 0L
     private var inputMode = InputMode.RELATIVE
     private var directTouchDown = false
     private var directScrollMode = false
@@ -108,7 +109,11 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         inputMode = when (savedInstanceState?.getString("inputMode")) {
             "DIRECT" -> InputMode.DIRECT
             "GAMEPAD" -> InputMode.GAMEPAD
-            else -> if (uiPrefs.getString("input_mode", "direct") == "relative") InputMode.RELATIVE else InputMode.DIRECT
+            else -> when (uiPrefs.getString("input_mode", "relative")) {
+                "direct" -> InputMode.DIRECT
+                "gamepad" -> InputMode.GAMEPAD
+                else -> InputMode.RELATIVE
+            }
         }
         bindLayout(savedInstanceState?.getString("host") ?: getPreferences(Context.MODE_PRIVATE).getString("last_host", "") ?: "")
         startLanDiscovery()
@@ -592,7 +597,9 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     }
 
     private fun applyInputMode(sendReset: Boolean) {
-        findViewById<View>(R.id.touchpadView).visibility = if (inputMode == InputMode.RELATIVE) View.VISIBLE else View.GONE
+        // The old small touchpad widget is intentionally retired. Relative mode now
+        // captures gestures across the entire remote screen in RemoteControlChrome.
+        findViewById<View>(R.id.touchpadView).visibility = View.GONE
         findViewById<View>(R.id.gamepadPanel).visibility = if (inputMode == InputMode.GAMEPAD) View.VISIBLE else View.GONE
         if (sendReset) {
             sendStateReset()
@@ -804,13 +811,26 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     }
 
     private fun sendJson(json: JSONObject) {
-        if (watchMode && json.optString("type") in setOf("mouse", "key", "gamepad")) return
-        ws.sendJson(json)
+        val isInput = json.optString("type") in setOf("mouse", "key", "gamepad")
+        if (watchMode && isInput) return
+        val sent = ws.sendJson(json)
+        if (!isInput) return
+        if (sent) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastInputSendWarningAt >= 1500L) {
+            lastInputSendWarningAt = now
+            runOnUiThread {
+                val message = if (!ws.isConnected()) "连接已中断，正在恢复控制通道…" else "控制数据暂未发送，连接缓冲区可能繁忙，请稍后再试"
+                tvScreenStatus.text = message
+                toast(message)
+            }
+        }
     }
 
     private fun sendStateReset() {
         sendJson(JSONObject().put("type", "state_reset"))
         if (::joystickView.isInitialized) joystickView.resetAll()
+        if (::touchpadView.isInitialized) touchpadView.cancelActiveGesture()
         directTouchDown = false
         directScrollMode = false
         directPendingScrollPx = 0f
@@ -899,6 +919,9 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         legacyMenuIds.forEach { id ->
             findViewById<View>(id)?.visibility = if (active) View.GONE else View.VISIBLE
         }
+        // The old side-column touchpad card is removed during remote operation.
+        // Gamepad controls are detached into RemoteControlChrome before this method runs.
+        findViewById<View>(R.id.controlContainer)?.visibility = if (active) View.GONE else View.VISIBLE
         if (active) {
             hideMenus()
             findViewById<View>(R.id.quickPanel)?.visibility = View.GONE
@@ -934,7 +957,9 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         if (probe == null) { toast("目前还没有可截图的远程画面"); return }
         probe.recycle()
         cropOverlay.reset()
+        remoteChrome?.setTouchSurfaceEnabled(false)
         cropOverlay.visibility = View.VISIBLE
+        cropOverlay.bringToFront()
         toast("请在远程画面上拖动，框选需要保存的区域")
     }
 
@@ -942,6 +967,7 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         val cropped = screenView.cropSnapshot(selection)
         cropOverlay.visibility = View.GONE
         cropOverlay.reset()
+        remoteChrome?.setTouchSurfaceEnabled(true)
         if (cropped == null) { toast("选区没有覆盖有效画面"); return }
         pendingScreenshot?.recycle()
         pendingScreenshot = cropped
@@ -1011,6 +1037,7 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_SCREENSHOT) {
+            remoteChrome?.setTouchSurfaceEnabled(true)
             if (resultCode == Activity.RESULT_OK && data?.data != null) saveScreenshot(data.data!!)
             else { pendingScreenshot?.recycle(); pendingScreenshot = null }
             return
@@ -1077,6 +1104,7 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     override fun onConnectionChanged(connected: Boolean, detail: String) {
         runOnUiThread {
             if (!connected) watchMode = false
+            if (!connected) screenView.clearRemoteCursor()
             remoteChrome?.setConnected(connected)
             remoteChrome?.setWatchMode(watchMode)
             if (connected && !isRemoteFullscreen) toggleRemoteFullscreen()
@@ -1239,6 +1267,12 @@ class MainActivity : Activity(), WebSocketManager.Listener {
                     manager.setPrimaryClip(ClipData.newPlainText("Windows 剪贴板", text))
                     toast(if (text.isEmpty()) "电脑剪贴板没有文本" else "已复制电脑剪贴板文本到手机")
                 }
+            }
+            "cursor_pos" -> runOnUiThread {
+                screenView.setRemoteCursor(payload.optDouble("x", 0.5).toFloat(), payload.optDouble("y", 0.5).toFloat())
+            }
+            "input_error" -> runOnUiThread {
+                toast(payload.optString("message", "远程输入失败"))
             }
             "screen_ctrl_ack" -> runOnUiThread {
                 qualityValue = payload.optString("quality", qualityValue)

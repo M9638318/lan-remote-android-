@@ -67,7 +67,7 @@ def worker_command() -> list[str]:
 class LanTouchpadApp:
     def __init__(self, start_hidden: bool = False) -> None:
         self.root = tk.Tk()
-        self.root.title("LAN Touchpad 2.5.0 · Windows 控制中心")
+        self.root.title("LAN Touchpad 2.5.1 · Windows 控制中心")
         self.root.geometry("1120x780")
         self.root.minsize(920, 680)
         self.root.configure(bg=BG)

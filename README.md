@@ -1,9 +1,9 @@
-# LAN Touchpad 2.5.0
+# LAN Touchpad 2.5.1
 
-> 2.5.0 源码快照：远控工具栏折叠球、系统输入法/软件键盘切换、画质帧率设置状态同步，以及 Windows JPEG 推流开销优化。
+> 2.5.1 修订版源码快照：远控工具栏折叠球、整屏触控板、Windows 实际鼠标指针回传、系统输入法/软件键盘切换、画质帧率设置状态同步，以及 Windows JPEG 推流开销优化。
 > Windows 登录前服务和 Credential Provider 手机辅助解锁仍为安全设计阶段，本版本默认关闭，不会保存或传输 Windows 登录密码。
 
-# LAN Touchpad 2.0
+# LAN Touchpad 2.5.1 — 工程与构建说明
 
 > **工程与构建说明**
 >

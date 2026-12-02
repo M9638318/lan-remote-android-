@@ -8,8 +8,9 @@ MAIN = ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "example" / 
 class Version250FeatureTests(unittest.TestCase):
     def test_android_version_bumped(self):
         gradle = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-        self.assertRegex(gradle, r"versionCode\s+10")
-        self.assertIn("versionName '2.5.0'", gradle)
+        # 2.5.x 系列后续小版本（如 2.5.1 / versionCode 11）也应通过，避免硬编码版本号
+        self.assertRegex(gradle, r"versionCode\s+1[0-9]")
+        self.assertRegex(gradle, r"versionName\s+'2\.5\.\d+'")
 
     def test_remote_toolbar_uses_one_top_handle(self):
         activity = (MAIN / "MainActivity.kt").read_text(encoding="utf-8")

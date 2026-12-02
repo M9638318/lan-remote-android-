@@ -44,7 +44,11 @@ class RemoteControlChrome(
     private val panelBack = TextView(activity)
     private val panelTitle = TextView(activity)
     private val body = LinearLayout(activity)
-    private val floatingMousePad = TouchpadView(activity)
+    private val fullScreenTouchSurface = TouchpadView(activity).apply {
+        showDecoration = false
+        contentDescription = "整屏触控板：单指移动、轻点左键、长按拖动、双指滚动"
+        elevation = dp(1).toFloat()
+    }
     private val chromeHandle = TextView(activity)
     private val imeBar = LinearLayout(activity)
     private val imeInput = EditText(activity)
@@ -55,6 +59,7 @@ class RemoteControlChrome(
     private var gamepadMode = false
     private var chromeExpanded = false
     private var systemImeRequested = false
+    private var touchSurfaceAllowed = true
 
     private var connected = false
     private var activePanel: String? = null
@@ -73,6 +78,10 @@ class RemoteControlChrome(
         host.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         buildPanel()
         buildRail()
+        fullScreenTouchSurface.onMouseEvent = { event -> dispatch("mouse", event.toString(), null) }
+        // First child = full-screen transparent gesture surface. Toolbar and panels are
+        // added above it, so their buttons remain clickable without a separate mini pad.
+        overlay.addView(fullScreenTouchSurface, FrameLayout.LayoutParams(-1, -1))
         overlay.addView(panel)
         overlay.addView(railScroll)
         chromeHandle.apply {
@@ -126,10 +135,6 @@ class RemoteControlChrome(
         imeBar.addView(imeInput, LinearLayout.LayoutParams(0, -1, 1f))
         imeBar.addView(imeSendButton, LinearLayout.LayoutParams(-2, -1))
         overlay.addView(imeBar)
-        floatingMousePad.onMouseEvent = { event -> dispatch("mouse", event.toString(), null) }
-        floatingMousePad.elevation = dp(7).toFloat()
-        floatingMousePad.visibility = View.GONE
-        overlay.addView(floatingMousePad)
         updateMousePadVisibility()
         updateLayout()
         host.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateLayout() }
@@ -157,6 +162,8 @@ class RemoteControlChrome(
             keyboardVisible = false
             privacyScreenEnabled = false
             prefs.edit().putBoolean("privacy_screen", false).apply()
+            fullScreenTouchSurface.cancelActiveGesture()
+            fullScreenTouchSurface.visibility = View.GONE
             keyboardPanelView?.visibility = View.GONE
             gamepadPanelView?.visibility = View.GONE
         } else {
@@ -200,7 +207,6 @@ class RemoteControlChrome(
             bottomMargin = dp(8)
         })
         railScroll.bringToFront()
-        floatingMousePad.bringToFront()
     }
 
     fun attachGamepadPanel(view: View) {
@@ -220,6 +226,11 @@ class RemoteControlChrome(
         updateGamepadVisibility()
         view.bringToFront()
         railScroll.bringToFront()
+    }
+
+    fun setTouchSurfaceEnabled(value: Boolean) {
+        touchSurfaceAllowed = value
+        updateMousePadVisibility()
     }
 
     fun setGamepadMode(value: Boolean) {
@@ -404,11 +415,6 @@ class RemoteControlChrome(
             rightMargin = dp(82)
             bottomMargin = dp(8)
         }
-        val padWidth = if (screenDp >= 600) 250 else 214
-        floatingMousePad.layoutParams = FrameLayout.LayoutParams(dp(padWidth), dp(116), Gravity.START or Gravity.BOTTOM).apply {
-            marginStart = dp(12)
-            bottomMargin = dp(12)
-        }
     }
 
     private fun updateGamepadVisibility() {
@@ -482,11 +488,12 @@ class RemoteControlChrome(
     }
 
     private fun updateMousePadVisibility() {
-        val relativePointerMode = prefs.getString("input_mode", "direct") == "relative"
+        val relativePointerMode = prefs.getString("input_mode", "relative") == "relative"
         val gamepadVisible = gamepadPanelView?.visibility == View.VISIBLE
-        val shouldShow = connected && chromeExpanded && activePanel == null && !keyboardVisible && !gamepadVisible && !watchMode && relativePointerMode &&
-            prefs.getBoolean("virtual_mouse", true)
-        floatingMousePad.visibility = if (shouldShow) View.VISIBLE else View.GONE
+        val shouldShow = connected && touchSurfaceAllowed && activePanel == null &&
+            !keyboardVisible && !gamepadVisible && !watchMode && relativePointerMode
+        if (!shouldShow) fullScreenTouchSurface.cancelActiveGesture()
+        fullScreenTouchSurface.visibility = if (shouldShow) View.VISIBLE else View.GONE
     }
 
     private fun blurBackdrop(enabled: Boolean) {
@@ -647,7 +654,6 @@ class RemoteControlChrome(
 
     private fun buildOperationPanel() {
         resetBody()
-        section("操作模式")
         section("键盘输入方式")
         segmented(listOf("手机系统输入法" to "system", "软件虚拟键盘" to "virtual"),
             prefs.getString("remote_keyboard_mode", "system") ?: "system") { value ->
@@ -656,8 +662,8 @@ class RemoteControlChrome(
             buildOperationPanel()
         }
         toggle("启用按键映射", null, "key_mapping", false, "⌘", supported = false)
-        segmented(listOf("屏幕触控" to "direct", "鼠标指针" to "relative"),
-            prefs.getString("input_mode", "direct") ?: "direct") { value ->
+        segmented(listOf("屏幕直触" to "direct", "整屏触控板" to "relative"),
+            prefs.getString("input_mode", "relative") ?: "relative") { value ->
             prefs.edit().putString("input_mode", value).apply()
             dispatch("input_mode", value, null)
             updateMousePadVisibility()
@@ -665,7 +671,6 @@ class RemoteControlChrome(
         }
         toggle("平板触控模式", "支持多点触控，建议玩原神、杀戮尖塔等游戏触屏版时开启",
             "tablet_touch", false, "✣", supported = false)
-        toggle("虚拟鼠标", null, "virtual_mouse", true, "⌖")
     }
 
     private fun buildDisplayPanel() {

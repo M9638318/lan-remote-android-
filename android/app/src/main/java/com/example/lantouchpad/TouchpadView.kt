@@ -18,6 +18,10 @@ class TouchpadView @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : View(context, attrs) {
     var onMouseEvent: ((org.json.JSONObject) -> Unit)? = null
+    /** False for transparent full-screen gesture capture; true for the legacy illustrated widget. */
+    var showDecoration: Boolean = true
+        set(value) { field = value; invalidate() }
+
     var sensitivity: Float = 1.65f
         set(value) { field = value.coerceIn(0.35f, 4.0f) }
 
@@ -65,6 +69,7 @@ class TouchpadView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (!showDecoration) return
         val radius = 14f * density
         paint.color = 0xFF202D3E.toInt()
         canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), radius, radius, paint)
@@ -104,6 +109,10 @@ class TouchpadView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 cancelPressTimer()
+                // If another finger joins during a held drag, release the button before
+                // changing gesture mode. This prevents a lost ACTION_UP leaving the PC stuck.
+                if (dragging) emit("up", "button" to "left")
+                dragging = false
                 pointerCountMax = maxOf(pointerCountMax, event.pointerCount)
                 gestureMode = if (event.pointerCount >= 3) 3 else 2
                 if (event.pointerCount >= 2) lastCentroidY = (0 until event.pointerCount).map { event.getY(it) }.average().toFloat()
@@ -182,11 +191,20 @@ class TouchpadView @JvmOverloads constructor(
         return true
     }
 
-    override fun onDetachedFromWindow() {
+    /** Releases any held mouse button when the surface is hidden, disconnected or replaced. */
+    fun cancelActiveGesture() {
         cancelPressTimer()
         if (dragging) emit("up", "button" to "left")
         dragging = false
+        gestureMode = 0
+        pointerCountMax = 1
+        pendingDx = 0f; pendingDy = 0f; pendingScrollPx = 0f
         isPressed = false
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelActiveGesture()
         super.onDetachedFromWindow()
     }
 

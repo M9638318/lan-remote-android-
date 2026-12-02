@@ -5,13 +5,22 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.text.InputType
 import android.widget.FrameLayout
+import android.widget.EditText
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.ScrollView
@@ -40,10 +49,22 @@ class RemoteControlChrome(
     private val panelTitle = TextView(activity)
     private val body = LinearLayout(activity)
     private val floatingMousePad = TouchpadView(activity)
+    private val chromeHandle = TextView(activity)
+    private val imeBar = LinearLayout(activity)
+    private val imeInput = EditText(activity)
+    private val imeSendButton = TextView(activity)
+    private val chromeHandle = TextView(activity)
+    private val imeBar = LinearLayout(activity)
+    private val imeInput = EditText(activity)
+    private val imeSendButton = TextView(activity)
     private var keyboardPanelView: View? = null
     private var gamepadPanelView: View? = null
     private var keyboardVisible = false
     private var gamepadMode = false
+    private var chromeExpanded = false
+    private var systemImeRequested = false
+    private var chromeExpanded = false
+    private var systemImeRequested = false
 
     private var connected = false
     private var activePanel: String? = null
@@ -64,6 +85,57 @@ class RemoteControlChrome(
         buildRail()
         overlay.addView(panel)
         overlay.addView(railScroll)
+        chromeHandle.apply {
+            text = "☰"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = shape(Color.argb(220, 25, 35, 49), 18, 1)
+            elevation = dp(22).toFloat()
+            contentDescription = "展开远控工具栏"
+            setOnClickListener { setChromeExpanded(!chromeExpanded) }
+        }
+        overlay.addView(chromeHandle)
+        imeBar.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = shape(Color.argb(230, 24, 34, 48), 14, 1)
+            setPadding(dp(8), dp(4), dp(6), dp(4))
+            elevation = dp(15).toFloat()
+            visibility = View.GONE
+        }
+        imeInput.apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            isSingleLine = true
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xFF9AA8BA.toInt())
+            hint = "使用手机输入法输入文字"
+            background = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+            setPadding(dp(7), 0, dp(7), 0)
+            isFocusableInTouchMode = true
+            setOnEditorActionListener { _, actionId, event ->
+                val sendAction = actionId == EditorInfo.IME_ACTION_SEND ||
+                    (event?.keyCode == android.view.KeyEvent.KEYCODE_ENTER && event.action == android.view.KeyEvent.ACTION_DOWN)
+                if (sendAction) {
+                    submitSystemInput()
+                    true
+                } else false
+            }
+        }
+        imeSendButton.apply {
+            text = "发送"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = shape(0xFF2563EB.toInt(), 10)
+            setPadding(dp(14), 0, dp(14), 0)
+            setOnClickListener { submitSystemInput() }
+        }
+        imeBar.addView(imeInput, LinearLayout.LayoutParams(0, -1, 1f))
+        imeBar.addView(imeSendButton, LinearLayout.LayoutParams(-2, -1))
+        overlay.addView(imeBar)
         floatingMousePad.onMouseEvent = { event -> dispatch("mouse", event.toString(), null) }
         floatingMousePad.elevation = dp(7).toFloat()
         floatingMousePad.visibility = View.GONE
@@ -71,12 +143,26 @@ class RemoteControlChrome(
         updateMousePadVisibility()
         updateLayout()
         host.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateLayout() }
+        host.viewTreeObserver.addOnGlobalLayoutListener {
+            if (systemImeRequested) {
+                val visibleFrame = Rect()
+                host.rootView.getWindowVisibleDisplayFrame(visibleFrame)
+                val keyboardNowVisible = host.rootView.height - visibleFrame.bottom > dp(140)
+                if (keyboardVisible != keyboardNowVisible) {
+                    keyboardVisible = keyboardNowVisible
+                    updateGamepadVisibility()
+                    updateMousePadVisibility()
+                }
+            }
+        }
     }
 
     fun setConnected(value: Boolean) {
         connected = value
         overlay.visibility = if (value) View.VISIBLE else View.GONE
+        if (value) setChromeExpanded(false)
         if (!value) {
+            hideSystemKeyboard()
             closePanel()
             keyboardVisible = false
             privacyScreenEnabled = false
@@ -156,7 +242,7 @@ class RemoteControlChrome(
         keyboardVisible = value
         updateGamepadVisibility()
         updateMousePadVisibility()
-        if (value) railScroll.bringToFront()
+        if (value) chromeHandle.bringToFront()
     }
 
     fun updateMonitors(items: List<Pair<Int, String>>, selected: Int) {
@@ -166,8 +252,8 @@ class RemoteControlChrome(
         if (activePanel == "display") buildDisplayPanel()
     }
 
-    fun updateStreamStats(width: Int, height: Int, actualFps: Double, bitrateMbps: Double) {
-        streamStatsLabel = "实际输出：${width}×${height} · ${"%.1f".format(actualFps)} FPS · ${"%.2f".format(bitrateMbps)} Mbps"
+    fun updateStreamStats(width: Int, height: Int, actualFps: Double, bitrateMbps: Double, targetFps: Int = fps) {
+        streamStatsLabel = "${width}×${height} · 目标 ${targetFps} FPS / 实际 ${"%.1f".format(actualFps)} FPS · ${"%.2f".format(bitrateMbps)} Mbps"
         if (activePanel == "display") buildDisplayPanel()
     }
 
@@ -320,6 +406,22 @@ class RemoteControlChrome(
             topMargin = dp(8)
             bottomMargin = dp(8)
         }
+        chromeHandle.layoutParams = FrameLayout.LayoutParams(dp(48), dp(28), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(5)
+        }
+        imeBar.layoutParams = FrameLayout.LayoutParams(-1, dp(48), Gravity.BOTTOM).apply {
+            leftMargin = dp(10)
+            rightMargin = dp(82)
+            bottomMargin = dp(8)
+        }
+        chromeHandle.layoutParams = FrameLayout.LayoutParams(dp(48), dp(28), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(5)
+        }
+        imeBar.layoutParams = FrameLayout.LayoutParams(-1, dp(48), Gravity.BOTTOM).apply {
+            leftMargin = dp(10)
+            rightMargin = dp(82)
+            bottomMargin = dp(8)
+        }
         val padWidth = if (screenDp >= 600) 250 else 214
         floatingMousePad.layoutParams = FrameLayout.LayoutParams(dp(padWidth), dp(116), Gravity.START or Gravity.BOTTOM).apply {
             marginStart = dp(12)
@@ -328,13 +430,79 @@ class RemoteControlChrome(
     }
 
     private fun updateGamepadVisibility() {
-        gamepadPanelView?.visibility = if (connected && activePanel == null && gamepadMode && !keyboardVisible && !watchMode) View.VISIBLE else View.GONE
+        gamepadPanelView?.visibility = if (connected && chromeExpanded && activePanel == null && gamepadMode && !keyboardVisible && !watchMode) View.VISIBLE else View.GONE
+    }
+
+    private fun setChromeExpanded(expanded: Boolean) {
+        chromeExpanded = expanded
+        if (!expanded) {
+            closePanel()
+            keyboardVisible = false
+            keyboardPanelView?.visibility = View.GONE
+            gamepadPanelView?.visibility = View.GONE
+            hideSystemKeyboard()
+        }
+        railScroll.visibility = if (connected && expanded) View.VISIBLE else View.GONE
+        chromeHandle.visibility = if (connected) View.VISIBLE else View.GONE
+        chromeHandle.text = if (expanded) "×" else "☰"
+        chromeHandle.contentDescription = if (expanded) "隐藏远控工具栏" else "展开远控工具栏"
+        updateGamepadVisibility()
+        updateMousePadVisibility()
+        if (expanded) railScroll.bringToFront()
+        chromeHandle.bringToFront()
+    }
+
+    fun openSystemKeyboard() {
+        systemImeRequested = true
+        keyboardVisible = true
+        keyboardPanelView?.visibility = View.GONE
+        gamepadPanelView?.visibility = View.GONE
+        closePanel()
+        updateGamepadVisibility()
+        updateMousePadVisibility()
+        imeBar.visibility = View.VISIBLE
+        imeBar.bringToFront()
+        imeInput.isFocusableInTouchMode = true
+        imeInput.requestFocus()
+        imeInput.post {
+            val manager = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            manager.showSoftInput(imeInput, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun submitSystemInput() {
+        val content = imeInput.text?.toString().orEmpty()
+        if (content.isNotBlank()) dispatch("keyboard_text", content, null)
+        imeInput.text?.clear()
+        imeInput.requestFocus()
+    }
+
+    fun hideSystemKeyboard() {
+        systemImeRequested = false
+        keyboardVisible = false
+        imeBar.visibility = View.GONE
+        try {
+            val manager = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            manager.hideSoftInputFromWindow(imeInput.windowToken, 0)
+        } catch (_: Exception) { }
+        updateGamepadVisibility()
+        updateMousePadVisibility()
+    }
+
+    fun syncScreenSettings(qualityName: String, fpsValue: Int, bitrateValue: Int, monitorValue: Int) {
+        quality = qualityName
+        fps = fpsValue
+        bitrate = bitrateValue
+        monitor = monitorValue
+        prefs.edit().putString("quality", quality).putInt("fps", fps)
+            .putInt("custom_bitrate", bitrate).putInt("monitor", monitor).apply()
+        if (activePanel == "display") buildDisplayPanel()
     }
 
     private fun updateMousePadVisibility() {
         val relativePointerMode = prefs.getString("input_mode", "direct") == "relative"
         val gamepadVisible = gamepadPanelView?.visibility == View.VISIBLE
-        val shouldShow = connected && activePanel == null && !keyboardVisible && !gamepadVisible && !watchMode && relativePointerMode &&
+        val shouldShow = connected && chromeExpanded && activePanel == null && !keyboardVisible && !gamepadVisible && !watchMode && relativePointerMode &&
             prefs.getBoolean("virtual_mouse", true)
         floatingMousePad.visibility = if (shouldShow) View.VISIBLE else View.GONE
     }
@@ -355,6 +523,10 @@ class RemoteControlChrome(
     }
 
     private fun openPanel(name: String) {
+        setChromeExpanded(true)
+        keyboardVisible = false
+        keyboardPanelView?.visibility = View.GONE
+        hideSystemKeyboard()
         activePanel = name
         panelTitle.text = when (name) {
             "operation" -> "操作"
@@ -372,6 +544,7 @@ class RemoteControlChrome(
         panel.visibility = View.VISIBLE
         keyboardPanelView?.bringToFront()
         panel.bringToFront()
+        chromeHandle.bringToFront()
         updateMousePadVisibility()
         blurBackdrop(true)
         panel.alpha = 0f
@@ -493,6 +666,20 @@ class RemoteControlChrome(
     private fun buildOperationPanel() {
         resetBody()
         section("操作模式")
+        section("键盘输入方式")
+        segmented(listOf("手机系统输入法" to "system", "软件虚拟键盘" to "virtual"),
+            prefs.getString("remote_keyboard_mode", "system") ?: "system") { value ->
+            prefs.edit().putString("remote_keyboard_mode", value).apply()
+            toast(if (value == "system") "键盘将调用手机当前默认输入法" else "键盘将使用 LAN Touchpad 功能键盘")
+            buildOperationPanel()
+        }
+        section("键盘输入方式")
+        segmented(listOf("手机系统输入法" to "system", "软件虚拟键盘" to "virtual"),
+            prefs.getString("remote_keyboard_mode", "system") ?: "system") { value ->
+            prefs.edit().putString("remote_keyboard_mode", value).apply()
+            toast(if (value == "system") "键盘将调用手机当前默认输入法" else "键盘将使用 LAN Touchpad 功能键盘")
+            buildOperationPanel()
+        }
         toggle("启用按键映射", null, "key_mapping", false, "⌘", supported = false)
         segmented(listOf("屏幕触控" to "direct", "鼠标指针" to "relative"),
             prefs.getString("input_mode", "direct") ?: "direct") { value ->
@@ -584,10 +771,10 @@ class RemoteControlChrome(
     private fun buildSecurityPanel() {
         resetBody()
         section("安全与隐私")
-        toggle("自动解锁被控端", "记住Windows开机密码，连接后自动登录系统",
-            "auto_unlock", true, "▣", supported = false)
-        toggle("指纹验证", "开启后可更好的保护密码信息，解锁更安全",
-            "fingerprint", true, "◎", supported = false)
+        toggle("手机辅助电脑解锁（暂未启用）", "需要独立的 Windows Credential Provider 与开机前认证服务。此版本不会保存、读取或发送 Windows 密码。",
+            "auto_unlock", false, "▣", supported = false)
+        toggle("手机指纹验证（暂未启用）", "仅在 Windows 登录认证组件完成安全验证后才能开放；没有设置 Windows 登录凭据时必须禁用。",
+            "fingerprint", false, "◎", supported = false)
         toggle("远程结束后，被控端锁屏", null, "lock_after_session", false, "▣")
         toggle("被控端静音运行", "被控端已静音。关闭后恢复被控端声音设置",
             "mute_host", true, "◖")
@@ -631,6 +818,12 @@ class RemoteControlChrome(
         }
         actionCard("游戏手柄", "打开虚拟摇杆与 ABXY 控制面板", "✣") {
             dispatch("gamepad", null, null)
+        }
+        actionCard("切换全屏", "在沉浸式远程画面与普通布局之间切换", "⛶") {
+            dispatch("fullscreen", null, null)
+        }
+        actionCard("切换全屏", "在沉浸式远程画面与普通布局之间切换", "⛶") {
+            dispatch("fullscreen", null, null)
         }
     }
 

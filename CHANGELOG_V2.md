@@ -1,3 +1,12 @@
+# Changelog — 2.5.0
+
+## 2.5.0 (development snapshot)
+- Add a collapsible top-center remote toolbar handle; the legacy floating XML menu and quick controls stay hidden during active remote sessions, including orientation rebinds.
+- Add Android system IME input mode with a visible text/send bar, while retaining the in-app function-key keyboard as an option.
+- Synchronize quality, FPS, bitrate, and monitor settings across the main controls and remote display panel using server acknowledgements.
+- Report target FPS separately from measured FPS and reduce repeated JPEG encoding work in the Windows capture loop.
+- Keep pre-logon Windows service and phone-assisted Windows sign-in explicitly disabled pending a native service and Credential Provider implementation.
+
 # LAN Touchpad Android 2.2.0
 
 ## Android-only update

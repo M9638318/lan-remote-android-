@@ -79,6 +79,8 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     private var seenFirstFrame = false
     private var currentScaleMode = ScreenView.ScaleMode.FIT
     private var isRemoteFullscreen = false
+    private var suppressScreenSpinnerEvents = false
+    private var suppressScreenSpinnerEvents = false
     private var inputMode = InputMode.RELATIVE
     private var directTouchDown = false
     private var directScrollMode = false
@@ -143,6 +145,7 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         buildKeyboard()
         applyInputMode(sendReset = false)
         installRemoteChrome()
+        applyRemoteSessionChrome(ws.isConnected())
         GlassTheme.apply(findViewById(R.id.root))
         applyAdaptiveMetrics()
         findViewById<Button>(R.id.btnConnect).setOnLongClickListener {
@@ -179,6 +182,8 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         spQuality.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressScreenSpinnerEvents) return
+                if (suppressScreenSpinnerEvents) return
                 qualityValue = qualityValues.getOrElse(position) { "hd8" }
                 sendScreenSettings()
             }
@@ -189,6 +194,8 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         spFps.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressScreenSpinnerEvents) return
+                if (suppressScreenSpinnerEvents) return
                 fpsValue = fpsValues.getOrElse(position) { 30 }
                 sendScreenSettings()
             }
@@ -197,6 +204,8 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         spMonitor.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressScreenSpinnerEvents) return
+                if (suppressScreenSpinnerEvents) return
                 monitorValue = monitorIndices.getOrElse(position) { 1 }
                 sendScreenSettings()
             }
@@ -209,6 +218,10 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         }
 
     private fun sendScreenSettings() {
+        getSharedPreferences("remote_control_ui", Context.MODE_PRIVATE).edit()
+            .putString("quality", qualityValue).putInt("fps", fpsValue)
+            .putInt("custom_bitrate", bitrateValue).putInt("monitor", monitorValue).apply()
+        remoteChrome?.syncScreenSettings(qualityValue, fpsValue, bitrateValue, monitorValue)
         if (ws.isConnected()) ws.sendScreenControl(qualityValue, fpsValue, monitorValue, bitrateValue)
         if (::tvScreenStatus.isInitialized) {
             tvScreenStatus.text = "画面：${qualityLabel()} · $fpsValue FPS · 显示器 $monitorValue"
@@ -515,7 +528,13 @@ class MainActivity : Activity(), WebSocketManager.Listener {
                     }
                 }
                 "mouse" -> value?.let { sendJson(JSONObject(it)) }
-                "keyboard" -> showKeyboard(true)
+                "keyboard" -> {
+                    val mode = getSharedPreferences("remote_control_ui", Context.MODE_PRIVATE)
+                        .getString("remote_keyboard_mode", "system") ?: "system"
+                    if (mode == "virtual") showKeyboard(true) else remoteChrome?.openSystemKeyboard()
+                }
+                "keyboard_text" -> value?.let { sendJson(JSONObject().put("type", "key").put("action", "text").put("text", it)) }
+                "fullscreen" -> toggleRemoteFullscreen()
                 "gamepad" -> {
                     showKeyboard(false)
                     setInputMode(InputMode.GAMEPAD)
@@ -907,11 +926,9 @@ class MainActivity : Activity(), WebSocketManager.Listener {
         }
         findViewById<View>(R.id.tvScreenStatus).visibility = if (isRemoteFullscreen) View.GONE else View.VISIBLE
         findViewById<View>(R.id.quickPanel).visibility = View.GONE
-        findViewById<Button>(R.id.btnQuick).visibility = if (isRemoteFullscreen) View.GONE else View.VISIBLE
-        findViewById<Button>(R.id.btnFullscreen).text = if (isRemoteFullscreen) "⤢" else "⛶"
-        findViewById<Button>(R.id.btnFullscreen).contentDescription = if (isRemoteFullscreen) "退出远程画面全屏" else "切换远程画面全屏"
-        findViewById<Button>(R.id.btnFullscreenSnip).visibility = if (isRemoteFullscreen) View.VISIBLE else View.GONE
         hideMenus()
+        // The legacy XML quick/fullscreen buttons are never shown during a remote session.
+        applyRemoteSessionChrome(ws.isConnected())
         cropOverlay.visibility = View.GONE
         cropOverlay.reset()
     }
@@ -975,6 +992,7 @@ class MainActivity : Activity(), WebSocketManager.Listener {
     }
 
     private fun showKeyboard(show: Boolean) {
+        remoteChrome?.hideSystemKeyboard()
         keyboardPanel.visibility = if (show) View.VISIBLE else View.GONE
         remoteChrome?.setKeyboardVisible(show)
         if (show) {
@@ -1179,8 +1197,12 @@ class MainActivity : Activity(), WebSocketManager.Listener {
                 runOnUiThread {
                     monitorIndices = if (indices.isEmpty()) mutableListOf(1) else indices
                     spMonitor.adapter = spinnerAdapter(if (labels.isEmpty()) listOf("主显示器") else labels)
-                    val selected = monitorIndices.indexOf(payload.optInt("selected_monitor", 1)).coerceAtLeast(0)
+                    monitorValue = payload.optInt("selected_monitor", monitorValue)
+                    val selected = monitorIndices.indexOf(monitorValue).coerceAtLeast(0)
+                    suppressScreenSpinnerEvents = true
                     spMonitor.setSelection(selected)
+                    suppressScreenSpinnerEvents = false
+                    remoteChrome?.syncScreenSettings(qualityValue, fpsValue, bitrateValue, monitorValue)
                     remoteChrome?.updateMonitors(labels.mapIndexed { index, label ->
                         (indices.getOrElse(index) { index + 1 }) to label
                     }, payload.optInt("selected_monitor", 1))
@@ -1199,14 +1221,19 @@ class MainActivity : Activity(), WebSocketManager.Listener {
                 runOnUiThread {
                     monitorIndices = if (indices.isEmpty()) mutableListOf(1) else indices
                     spMonitor.adapter = spinnerAdapter(if (labels.isEmpty()) listOf("主显示器") else labels)
+                    val selected = monitorIndices.indexOf(monitorValue).coerceAtLeast(0)
+                    suppressScreenSpinnerEvents = true
+                    spMonitor.setSelection(selected)
+                    suppressScreenSpinnerEvents = false
                 }
             }
             "screen_stats" -> runOnUiThread {
                 tvScreenStatus.text = "${payload.optInt("width")}×${payload.optInt("height")} · " +
-                    "${payload.optDouble("fps_actual", 0.0)} FPS · 队列 ${payload.optInt("queue_depth")}"
+                    "目标 ${payload.optInt("fps_target", fpsValue)} / 实际 ${payload.optDouble("fps_actual", 0.0)} FPS · 队列 ${payload.optInt("queue_depth")}"
                 remoteChrome?.updateStreamStats(
                     payload.optInt("width"), payload.optInt("height"),
-                    payload.optDouble("fps_actual", 0.0), payload.optDouble("bitrate_mbps", 0.0)
+                    payload.optDouble("fps_actual", 0.0), payload.optDouble("bitrate_mbps", 0.0),
+                    payload.optInt("fps_target", fpsValue)
                 )
             }
             "clipboard_text" -> {
@@ -1217,7 +1244,14 @@ class MainActivity : Activity(), WebSocketManager.Listener {
                     toast(if (text.isEmpty()) "电脑剪贴板没有文本" else "已复制电脑剪贴板文本到手机")
                 }
             }
-            "screen_ctrl_ack" -> runOnUiThread { tvScreenStatus.text = "画面设置已应用 · ${qualityLabel()} · $fpsValue FPS" }
+            "screen_ctrl_ack" -> runOnUiThread {
+                qualityValue = payload.optString("quality", qualityValue)
+                fpsValue = payload.optInt("fps", fpsValue)
+                bitrateValue = payload.optInt("bitrate_mbps", bitrateValue)
+                monitorValue = payload.optInt("monitor", monitorValue)
+                syncScreenSettingsWidgets()
+                tvScreenStatus.text = "画面设置已确认 · ${qualityLabel()} · 目标 $fpsValue FPS"
+            }
             "remote_setting_ack" -> runOnUiThread {
                 val key = payload.optString("key", "")
                 val supported = payload.optBoolean("supported", false)
@@ -1231,6 +1265,30 @@ class MainActivity : Activity(), WebSocketManager.Listener {
                 toast(if (payload.optBoolean("ok", false)) "已写入 Windows 剪贴板" else payload.optString("message", "写入电脑剪贴板失败"))
             }
             "error" -> runOnUiThread { toast(payload.optString("message", "服务端错误")) }
+        }
+    }
+
+    private fun syncScreenSettingsWidgets() {
+        val prefs = getSharedPreferences("remote_control_ui", Context.MODE_PRIVATE)
+        prefs.edit().putString("quality", qualityValue).putInt("fps", fpsValue)
+            .putInt("custom_bitrate", bitrateValue).putInt("monitor", monitorValue).apply()
+        remoteChrome?.syncScreenSettings(qualityValue, fpsValue, bitrateValue, monitorValue)
+        if (::spQuality.isInitialized && ::spFps.isInitialized) {
+            suppressScreenSpinnerEvents = true
+            val qualities = listOf("adaptive", "hd8", "uhd14", "original30", "custom")
+            val fpsOptions = listOf(30, 60, 90, 144)
+            spQuality.setSelection(qualities.indexOf(qualityValue).coerceAtLeast(0))
+            spFps.setSelection(fpsOptions.indexOf(fpsValue).coerceAtLeast(0))
+            if (::spMonitor.isInitialized) {
+                val monitorPosition = monitorIndices.indexOf(monitorValue).coerceAtLeast(0)
+                if (spMonitor.adapter != null && monitorPosition < spMonitor.adapter.count) {
+                    spMonitor.setSelection(monitorPosition)
+                }
+            }
+            suppressScreenSpinnerEvents = false
+        }
+        if (::tvScreenStatus.isInitialized) {
+            tvScreenStatus.text = "画面：${qualityLabel()} · 目标 $fpsValue FPS · 显示器 $monitorValue"
         }
     }
 

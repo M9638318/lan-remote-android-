@@ -403,7 +403,7 @@ def capture_jpeg(session: ClientSession, quality_name: str) -> tuple[bytes | Non
         shot = session.capture.grab(monitor)
         image = Image.frombytes("RGB", shot.size, shot.rgb)
         preset = QUALITY_PRESETS[quality_name]
-        image.thumbnail((preset["width"], preset["height"]), Image.Resampling.LANCZOS)
+        image.thumbnail((preset["width"], preset["height"]), Image.Resampling.BILINEAR)
         width, height = image.size
         target_mbps = session.target_bitrate_mbps if quality_name == "custom" else preset.get("target_mbps")
         jpeg_quality = int(preset["jpeg"])
@@ -411,14 +411,17 @@ def capture_jpeg(session: ClientSession, quality_name: str) -> tuple[bytes | Non
         if target_mbps:
             # Per-frame budget is a best-effort JPEG quality target, not a hard CBR guarantee.
             budget_bytes = max(1024, int((float(target_mbps) * 1_000_000 / 8) / max(1, session.fps) * 0.92))
-        encoded = b""
-        while True:
-            buffer = io.BytesIO()
-            image.save(buffer, format="JPEG", quality=jpeg_quality, optimize=False)
-            encoded = buffer.getvalue()
-            if budget_bytes is None or len(encoded) <= budget_bytes or jpeg_quality <= 36:
-                break
-            jpeg_quality = max(36, jpeg_quality - 8)
+        # Avoid repeatedly encoding the same frame at many quality levels: on
+        # software-only systems those extra JPEG passes can starve 60 FPS capture.
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=jpeg_quality, optimize=False)
+        encoded = buffer.getvalue()
+        if budget_bytes is not None and len(encoded) > budget_bytes and jpeg_quality > 48:
+            retry = io.BytesIO()
+            image.save(retry, format="JPEG", quality=max(48, jpeg_quality - 12), optimize=False)
+            candidate = retry.getvalue()
+            if len(candidate) < len(encoded):
+                encoded = candidate
         return encoded, width, height
     except Exception as exc:
         print(f"[屏幕] 截图失败：{exc}")
@@ -451,6 +454,7 @@ async def screen_stream(session: ClientSession) -> None:
             elapsed = max(0.001, now - session.last_metrics_at)
             await session.send_json({
                 "type": "screen_stats",
+                "fps_target": session.fps,
                 "fps_actual": round(session.metrics_frames / elapsed, 1),
                 "bitrate_mbps": round(session.metrics_bytes * 8 / elapsed / 1_000_000, 2),
                 "queue_depth": session.send_queue.qsize(),
@@ -803,7 +807,7 @@ async def handle_text(session: ClientSession, raw: str) -> None:
         session.protocol_version = min(max(requested, 1), PROTOCOL_VERSION)
         monitors, selected = await loop.run_in_executor(_CAPTURE_EXECUTOR, monitor_snapshot, session)
         await session.send_json({"type": "hello_ack", "protocol_version": session.protocol_version,
-                                 "server_version": "2.4.0", "chunk_size": CHUNK_SIZE,
+                                 "server_version": "2.5.0", "chunk_size": CHUNK_SIZE,
                                  "quality": session.quality, "fps": session.fps,
                                  "monitors": monitors, "selected_monitor": session.monitor_index,
                                  "capabilities": ["absolute_touch", "relative_mouse", "gamepad", "files_sha256",
@@ -937,7 +941,7 @@ async def client_handler(websocket: Any) -> None:
             print(f"[安全] 拒绝未验证连接：{websocket.remote_address}")
             return
         auth_mode = "private_lan_auto" if trusted_private_lan else "token"
-        await websocket.send(json.dumps({"type": "auth_ok", "server_version": "2.4.0", "auth_mode": auth_mode}))
+        await websocket.send(json.dumps({"type": "auth_ok", "server_version": "2.5.0", "auth_mode": auth_mode}))
         if trusted_private_lan:
             print(f"[安全] 专用局域网自动连接：{websocket.remote_address}")
     except (asyncio.TimeoutError, json.JSONDecodeError, websockets.ConnectionClosed, TypeError) as exc:
@@ -961,7 +965,7 @@ async def client_handler(websocket: Any) -> None:
     _ACTIVE = session
     session.sender_task = asyncio.create_task(sender_loop(session), name="ws-sender")
     print(f"[连接] Android 已连接：{websocket.remote_address}")
-    await session.send_json({"type": "hello", "server": "LAN Touchpad Server", "server_version": "2.4.0",
+    await session.send_json({"type": "hello", "server": "LAN Touchpad Server", "server_version": "2.5.0",
                              "protocol_version": PROTOCOL_VERSION, "chunk_size": CHUNK_SIZE,
                              "quality": session.quality, "fps": session.fps})
     streamer = asyncio.create_task(screen_stream(session), name="screen-stream")
